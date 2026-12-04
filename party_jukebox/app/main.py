@@ -7,6 +7,7 @@ import secrets
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
@@ -43,6 +44,10 @@ class MoveIn(BaseModel):
 
 class VolumeIn(BaseModel):
     volume: int = Field(ge=0, le=100)
+
+
+class SpotifyPasteIn(BaseModel):
+    url: str = Field(max_length=4000)
 
 
 class UserPatch(BaseModel):
@@ -343,19 +348,30 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
         db.set_kv("spotify_state", state_token)
         return RedirectResponse(url)
 
-    @app.get("/spotify/callback")
-    async def spotify_callback(code: str = "", state: str = "", error: str = ""):
+    async def finish_spotify_login(code: str, state: str, error: str) -> None:
         if error:
             raise HTTPException(400, f"Spotify said: {error}")
         expected = db.get_kv("spotify_state")
+        if not code or not state or state != expected:
+            raise HTTPException(400, "Spotify login didn't match - press 'Connect Spotify' and try again")
         db.set_kv("spotify_state", None)
-        if not state or state != expected:
-            raise HTTPException(400, "Spotify login state mismatch - start again from the admin page")
         try:
             await spotify.exchange_code(code)
         except SpotifyError as e:
             raise HTTPException(502, str(e))
+
+    @app.get("/spotify/callback")
+    async def spotify_callback(code: str = "", state: str = "", error: str = ""):
+        await finish_spotify_login(code, state, error)
         return RedirectResponse("/?spotify=connected")
+
+    @app.post("/spotify/complete")
+    async def spotify_complete(body: SpotifyPasteIn, _: dict = Depends(admin_user)):
+        """For when Spotify redirects to 127.0.0.1 on a machine that isn't the server (e.g. a
+        Home Assistant box): the host pastes the address of the page that failed to load."""
+        q = parse_qs(urlparse(body.url.strip()).query)
+        await finish_spotify_login(q.get("code", [""])[0], q.get("state", [""])[0], q.get("error", [""])[0])
+        return {"ok": True}
 
     @app.post("/spotify/disconnect")
     def spotify_disconnect(_: dict = Depends(admin_user)):

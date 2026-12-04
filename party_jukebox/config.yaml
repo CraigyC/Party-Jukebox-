@@ -1,0 +1,52 @@
+name: Party Jukebox
+version: "1.1.0"
+slug: party_jukebox
+description: Guests add songs from their phones; fair, shuffled party queue played on your WiiM.
+url: https://github.com/CraigyC/party-jukebox-
+arch:
+  - aarch64
+  - amd64
+startup: application
+boot: auto
+# guests' phones connect straight to this port (no Home Assistant login needed)
+ports:
+  8000/tcp: 8000
+ports_description:
+  8000/tcp: Jukebox web page for guests
+webui: "http://[HOST]:[PORT:8000]/"
+# lets the add-on control media players and find its own network address without a token
+homeassistant_api: true
+hassio_api: true
+map:
+  - type: media
+    read_only: true
+  - type: share
+    read_only: true
+options:
+  admin_password: ""
+  party_pin: ""
+  player: homeassistant
+  ha_entity_id: ""
+  wiim_host: ""
+  music_dir: /media/music
+  public_base_url: ""
+  spotify_client_id: ""
+  spotify_client_secret: ""
+  spotify_redirect_uri: http://127.0.0.1:8000/spotify/callback
+  spotify_device_name: ""
+  importance_decay: 1.0
+  play_next_decay: 1.0
+schema:
+  admin_password: password
+  party_pin: str?
+  player: list(homeassistant|wiim|dummy)
+  ha_entity_id: str?
+  wiim_host: str?
+  music_dir: str
+  public_base_url: str?
+  spotify_client_id: str?
+  spotify_client_secret: password?
+  spotify_redirect_uri: str
+  spotify_device_name: str?
+  importance_decay: float(0,)
+  play_next_decay: float(0,)

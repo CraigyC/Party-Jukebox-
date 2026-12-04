@@ -1,0 +1,43 @@
+configuration:
+  admin_password:
+    name: Admin password
+    description: Log in with this (under "I'm the host") to control playback and edit the queue.
+  party_pin:
+    name: Party PIN
+    description: Optional. Guests must enter this to join. Leave empty for no PIN.
+  player:
+    name: Speaker connection
+    description: >-
+      homeassistant = play through a Home Assistant media player (set the entity below).
+      wiim = talk to the WiiM directly (set its IP below). dummy = no speaker, for testing.
+  ha_entity_id:
+    name: Media player entity
+    description: Your WiiM's entity in Home Assistant, e.g. media_player.wiim_pro
+  wiim_host:
+    name: WiiM IP address
+    description: Only needed when Speaker connection is "wiim".
+  music_dir:
+    name: Music folder
+    description: Local music to offer guests. /media is Home Assistant's Media folder; /share is also available.
+  public_base_url:
+    name: Jukebox address (advanced)
+    description: >-
+      Address the speaker uses to fetch local files from the jukebox. Leave empty to detect it
+      automatically; otherwise e.g. http://192.168.1.10:8000
+  spotify_client_id:
+    name: Spotify client ID
+    description: Optional. From your app at developer.spotify.com. Requires Spotify Premium.
+  spotify_client_secret:
+    name: Spotify client secret
+  spotify_redirect_uri:
+    name: Spotify redirect URI
+    description: Must exactly match the redirect URI added to your Spotify app. The default is fine.
+  spotify_device_name:
+    name: Spotify device name
+    description: The WiiM's name in Spotify's device list (the host page's "Show Spotify devices" button lists them).
+  importance_decay:
+    name: Importance decay
+    description: How quickly each extra track a guest adds loses importance. 0 turns this off.
+  play_next_decay:
+    name: Play-next decay
+    description: How quickly a guest's "play next" odds drop with each request. 0 turns this off.

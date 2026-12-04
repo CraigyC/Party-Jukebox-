@@ -1,9 +1,13 @@
+# For running outside Home Assistant (NAS, Raspberry Pi, any Docker host).
 services:
   jukebox:
-    build: .
+    build: ./party_jukebox
     container_name: party-jukebox
     restart: unless-stopped
     env_file: .env
+    environment:
+      DB_PATH: /data/jukebox.db
+      MUSIC_DIR: /music
     ports:
       - "8000:8000"
     volumes:

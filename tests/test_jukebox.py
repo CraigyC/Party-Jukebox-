@@ -154,3 +154,64 @@ def test_admin_can_ban_and_reset(setup):
     assert alice.get("/api/me").json()["next_track_importance"] == 1.0
     assert admin.patch(f"/api/admin/users/{uid}", json={"banned": True}).status_code == 200
     assert alice.get("/api/state").status_code == 403
+
+
+# ---------------------------------------------------------------- Home Assistant add-on
+ADDON_KEYS = ["ADMIN_PASSWORD", "PLAYER", "HA_ENTITY_ID", "MUSIC_DIR", "DB_PATH", "HA_URL", "HA_TOKEN",
+              "PUBLIC_BASE_URL", "PARTY_PIN", "SUPERVISOR_TOKEN", "IMPORTANCE_DECAY", "ADDON_OPTIONS_FILE",
+              "JUKEBOX_ENV_FILE", "SPOTIFY_CLIENT_ID"]
+
+
+def test_addon_options_and_supervisor_defaults(tmp_path, monkeypatch):
+    import json
+    from app import config
+
+    for k in ADDON_KEYS:
+        monkeypatch.delenv(k, raising=False)
+    opts = tmp_path / "options.json"
+    opts.write_text(json.dumps({"admin_password": "pw", "player": "homeassistant", "party_pin": "",
+                                "ha_entity_id": "media_player.wiim_pro", "music_dir": "/media/music",
+                                "public_base_url": "", "importance_decay": 0.5}))
+    monkeypatch.setenv("ADDON_OPTIONS_FILE", str(opts))
+    monkeypatch.setenv("JUKEBOX_ENV_FILE", str(tmp_path / "missing.env"))
+    monkeypatch.setenv("MUSIC_DIR", "/music")  # option must win over an image default
+    monkeypatch.setenv("SUPERVISOR_TOKEN", "sup-token")
+    answers = {
+        "/network/info": {"interfaces": [{"primary": False, "ipv4": {"address": ["10.0.0.5/24"]}},
+                                         {"primary": True, "ipv4": {"address": ["192.168.1.10/24"]}}]},
+        "/addons/self/info": {"network": {"8000/tcp": 8123}},
+    }
+    monkeypatch.setattr(config, "_supervisor_get", lambda path: answers[path])
+
+    s = config.load_settings()
+    assert s.admin_password == "pw" and s.party_pin == ""
+    assert s.player == "homeassistant" and s.ha_entity_id == "media_player.wiim_pro"
+    assert s.music_dir == "/media/music"
+    assert s.db_path == str(tmp_path / "jukebox.db")
+    assert s.ha_url == "http://supervisor/core" and s.ha_token == "sup-token"
+    assert s.public_base_url == "http://192.168.1.10:8123"
+    assert s.importance_decay == 0.5
+
+
+def test_spotify_connect_by_pasting_redirect_url(tmp_path, monkeypatch):
+    s = Settings(admin_password="pw", db_path=str(tmp_path / "j.db"), music_dir=str(tmp_path),
+                 spotify_client_id="id", spotify_client_secret="secret")
+    app = create_app(s, start_engine=False)
+    got = []
+
+    async def fake_exchange(code):
+        got.append(code)
+        app.state.db.set_kv("spotify_refresh_token", "r")
+
+    monkeypatch.setattr(app.state.spotify, "exchange_code", fake_exchange)
+    with TestClient(app) as host, TestClient(app) as guest:
+        host.post("/api/login", json={"name": "Host", "admin_password": "pw"})
+        guest.post("/api/login", json={"name": "Guest"})
+        r = host.get("/spotify/login", follow_redirects=False)
+        state = r.headers["location"].split("state=")[1].split("&")[0]
+        pasted = f"http://127.0.0.1:8000/spotify/callback?code=abc&state={state}"
+        assert guest.post("/spotify/complete", json={"url": pasted}).status_code == 403
+        bad = pasted.replace(state, "wrong")
+        assert host.post("/spotify/complete", json={"url": bad}).status_code == 400
+        assert host.post("/spotify/complete", json={"url": pasted}).status_code == 200
+        assert got == ["abc"] and host.get("/api/state").json()["sources"]["spotify"]

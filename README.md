@@ -14,7 +14,7 @@ through **Home Assistant**. Only the host can edit the queue.
 | **Host powers.** Only the host can remove, reorder, skip, pause or clear tracks. The host can also reset a guest's counts or ban them. | |
 
 Both curves can be tuned in `.env` (`IMPORTANCE_DECAY`, `PLAY_NEXT_DECAY`). Set either to `0` to turn that rule off.
-The rules live in [`app/fairness.py`](app/fairness.py).
+The rules live in [`party_jukebox/app/fairness.py`](party_jukebox/app/fairness.py).
 
 Each guest sees their own current importance and their play-next odds. Every queued track shows who added it and its importance.
 
@@ -36,10 +36,30 @@ Each guest sees their own current importance and their play-next odds. Every que
 
 ## Run it
 
-### Docker (recommended: a NAS, Raspberry Pi, or the Home Assistant box)
+### On Home Assistant (as an add-on)
+
+This repo is a Home Assistant add-on repository. You need Home Assistant **OS** or **Supervised**.
+Those are the versions that have *Settings → Add-ons*.
+
+1. In Home Assistant go to **Settings → Add-ons → Add-on Store**. Then open **⋮ (top right) → Repositories**.
+2. Add `https://github.com/CraigyC/party-jukebox-` and close the dialog.
+   Home Assistant can only read **public** repos this way. While this repo is private, use the *local add-on* route below instead.
+3. Refresh the page. Then find **Party Jukebox** at the bottom of the store and click **Install**. The first build takes a few minutes.
+4. Follow the add-on's **Documentation** tab ([`party_jukebox/DOCS.md`](party_jukebox/DOCS.md)). In short:
+   set an admin password and your WiiM's `media_player` entity, then click **Start** and **Open Web UI**.
+
+**Local add-on route (works with a private repo).** Install the **Samba share** or **Advanced SSH & Web Terminal** add-on.
+Copy the `party_jukebox` folder into Home Assistant's `addons` folder, so you get `/addons/party_jukebox/config.yaml`.
+Then go to **Add-on Store → ⋮ → Check for updates**. It appears under **Local add-ons**.
+
+When running as an add-on you don't need a Home Assistant token or the jukebox's address: both are worked out automatically.
+Music goes in Home Assistant's `media/music` folder.
+
+*Home Assistant Container/Core* has no add-ons. Run it with Docker next to HA instead, as below, and use `PLAYER=homeassistant`.
+
+### Docker (a NAS, Raspberry Pi, or any always-on machine)
 
 ```bash
-cd jukebox
 cp .env.example .env        # then edit it
 mkdir -p data music         # or change the music volume in docker-compose.yml
 docker compose up -d --build
@@ -51,11 +71,10 @@ Guests just need the same URL. A QR code of it on the fridge works well.
 ### Without Docker
 
 ```bash
-cd jukebox
 python3 -m venv .venv && . .venv/bin/activate
-pip install -r requirements.txt
+pip install -r party_jukebox/requirements.txt
 cp .env.example .env        # edit it; set MUSIC_DIR
-uvicorn app.main:create_app --factory --host 0.0.0.0 --port 8000
+uvicorn app.main:create_app --factory --app-dir party_jukebox --host 0.0.0.0 --port 8000
 ```
 
 To try it with no speaker or Spotify, set `PLAYER=dummy`. Playback is then simulated.
@@ -76,11 +95,11 @@ To try it with no speaker or Spotify, set `PLAYER=dummy`. Playback is then simul
 
 1. Create an app at <https://developer.spotify.com/dashboard>. Tick **Web API**.
    Add the redirect URI `http://127.0.0.1:8000/spotify/callback`.
-2. Put the client ID and secret in `.env`.
-3. Open the jukebox **on the server itself** at `http://127.0.0.1:8000` and log in as the host. Then click **Connect Spotify**.
-   This step has to use 127.0.0.1 because Spotify only allows plain-`http` redirects to loopback addresses.
-   If the server is headless, either use an SSH tunnel (`ssh -L 8000:localhost:8000 server`) and open 127.0.0.1:8000 on your laptop,
-   or put the app behind HTTPS and use that redirect URI instead. You only need to do this once; the login is remembered.
+2. Put the client ID and secret in `.env`, or in the add-on options.
+3. Log in as the host and click **Connect Spotify**, then approve.
+   Spotify only allows plain-`http` redirects to `127.0.0.1`, so unless your browser is on the server itself, it lands on a page that won't load.
+   That's expected. Copy that page's full address into the box on the host page and press **Finish**.
+   You only need to do this once; the login is remembered.
 4. Open Spotify on your phone and pick the WiiM as the output once, so Spotify knows about it.
    Then click **Show Spotify devices** on the host page and copy the WiiM's name into `SPOTIFY_DEVICE_NAME`.
 5. Guests can now search Spotify. Searches go through the host's account.
@@ -93,7 +112,7 @@ To try it with no speaker or Spotify, set `PLAYER=dummy`. Playback is then simul
 * `/media/...` URLs work without login so that the speaker can fetch them. Run the app on your home network only.
   Don't expose it to the internet as-is.
 * Queues, guests and the Spotify login are stored in SQLite (`data/jukebox.db`), so they survive restarts.
-* Tests: `pip install pytest && python -m pytest`
+* Tests: `pip install -r party_jukebox/requirements.txt pytest && python -m pytest`
 
 ## API sketch
 

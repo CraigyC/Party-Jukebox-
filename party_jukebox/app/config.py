@@ -1,6 +1,8 @@
 """Configuration, read from environment variables (or a .env file)."""
 from __future__ import annotations
 
+import json
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +17,56 @@ def _load_dotenv(path: Path) -> None:
             continue
         key, _, value = line.partition("=")
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+log = logging.getLogger("jukebox.config")
+SUPERVISOR = "http://supervisor"
+
+
+def _load_addon_options(path: Path) -> bool:
+    """When running as a Home Assistant add-on, settings come from the add-on's Configuration tab."""
+    if not path.is_file():
+        return False
+    try:
+        options = json.loads(path.read_text())
+    except ValueError:
+        return False
+    for key, value in options.items():
+        if value is not None and value != "":
+            os.environ[key.upper()] = str(value)
+    os.environ.setdefault("DB_PATH", str(path.parent / "jukebox.db"))
+    return True
+
+
+def _supervisor_get(path: str) -> dict:
+    import httpx
+
+    token = os.environ.get("SUPERVISOR_TOKEN", "")
+    r = httpx.get(f"{SUPERVISOR}{path}", headers={"Authorization": f"Bearer {token}"}, timeout=5)
+    r.raise_for_status()
+    return r.json().get("data", {})
+
+
+def _addon_defaults() -> None:
+    """Fill in what the Supervisor can tell us, so the user doesn't have to."""
+    token = os.environ.get("SUPERVISOR_TOKEN")
+    if not token:
+        return
+    # talk to Home Assistant through the Supervisor proxy: no long-lived token needed
+    if not os.environ.get("HA_URL"):
+        os.environ["HA_URL"] = f"{SUPERVISOR}/core"
+        os.environ["HA_TOKEN"] = token
+    if not os.environ.get("PUBLIC_BASE_URL"):
+        try:
+            net = _supervisor_get("/network/info")
+            iface = next((i for i in net.get("interfaces", []) if i.get("primary")), None)
+            ip = ((iface or {}).get("ipv4") or {}).get("address", [""])[0].split("/")[0]
+            port = (_supervisor_get("/addons/self/info").get("network") or {}).get("8000/tcp") or 8000
+            if ip:
+                os.environ["PUBLIC_BASE_URL"] = f"http://{ip}:{port}"
+                log.info("speaker will fetch local files from %s", os.environ["PUBLIC_BASE_URL"])
+        except Exception as e:
+            log.warning("couldn't work out this machine's address (%s); set public_base_url in the add-on options", e)
 
 
 def _env(name: str, default: str = "") -> str:
@@ -69,6 +121,8 @@ class Settings:
 
 
 def load_settings() -> Settings:
+    if _load_addon_options(Path(_env("ADDON_OPTIONS_FILE", "/data/options.json"))):
+        _addon_defaults()
     _load_dotenv(Path(_env("JUKEBOX_ENV_FILE", ".env")))
     s = Settings(
         admin_password=_env("ADMIN_PASSWORD"),
@@ -91,5 +145,5 @@ def load_settings() -> Settings:
         poll_seconds=_float("POLL_SECONDS", 2.0),
     )
     if not s.admin_password:
-        raise RuntimeError("ADMIN_PASSWORD must be set (see .env.example)")
+        raise RuntimeError("An admin password must be set (ADMIN_PASSWORD, or admin_password in the add-on options)")
     return s

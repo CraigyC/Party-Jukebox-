@@ -168,9 +168,15 @@
       <div>
         <b>Spotify</b> <span id="sp-status" class="badge"></span>
         <div class="row" style="margin-top:8px">
-          <a href="/spotify/login" id="sp-connect"><button>Connect Spotify</button></a>
+          <a href="/spotify/login" id="sp-connect" target="_blank" rel="opener"><button>Connect Spotify</button></a>
           <button id="sp-disconnect" class="hidden">Disconnect</button>
           <button id="sp-devices">Show Spotify devices</button>
+        </div>
+        <div id="sp-paste" class="hidden" style="margin-top:10px">
+          <p class="help" style="margin:0 0 6px">After you approve, Spotify sends you to a <b>127.0.0.1</b> page.
+            If that page won't load (it won't, unless this browser is on the jukebox machine), copy its full address from the address bar and paste it here:</p>
+          <div class="searchrow"><input type="text" id="sp-url" placeholder="http://127.0.0.1:8000/spotify/callback?code=…">
+            <button id="sp-finish">Finish</button></div>
         </div>
         <p class="help" id="sp-devlist"></p>
       </div>
@@ -306,6 +312,7 @@ function render(d) {
   $("#sp-status").textContent = d.sources.spotify ? "connected" : d.spotify_configured ? "not connected" : "not configured";
   $("#sp-connect").classList.toggle("hidden", d.sources.spotify || !d.spotify_configured);
   $("#sp-disconnect").classList.toggle("hidden", !d.sources.spotify);
+  $("#sp-paste").classList.toggle("hidden", d.sources.spotify || !d.spotify_configured);
 
   // queue
   $("#q-count").textContent = d.queue.length || "";
@@ -406,6 +413,10 @@ $("#vol").oninput = (e) => {
 };
 $("#rescan").onclick = async () => { try { const r = await api("/api/admin/rescan", { method: "POST" }); toast(`Found ${r.tracks} local tracks`, "good"); refresh(); } catch (e) { toast(e.message, "bad"); } };
 $("#clear").onclick = async () => { if (!confirm("Remove every track from the queue?")) return; await api("/api/queue/clear", { method: "POST" }); refresh(); };
+$("#sp-finish").onclick = async () => {
+  try { await api("/spotify/complete", { method: "POST", body: { url: $("#sp-url").value } }); $("#sp-url").value = ""; toast("Spotify connected 🎉", "good"); refresh(); }
+  catch (e) { toast(e.message, "bad"); }
+};
 $("#sp-disconnect").onclick = async () => { await api("/spotify/disconnect", { method: "POST" }); refresh(); };
 $("#sp-devices").onclick = async () => {
   try {

@@ -1,0 +1,75 @@
+# Party Jukebox
+
+Guests open a web page on their phones, pick a name and add songs. The jukebox shuffles them into a
+fair queue and plays them on your WiiM. Only the host can edit the queue.
+
+## 1. Set the options (Configuration tab)
+
+The minimum you need:
+
+| Option | What to put |
+|---|---|
+| **Admin password** | Any password. You'll use it to log in as the host. |
+| **Speaker connection** | Leave as `homeassistant`. |
+| **Media player entity** | Your WiiM's entity, e.g. `media_player.wiim_pro`. |
+
+To find the entity, go to **Settings → Devices & services → Entities** and search for "wiim".
+If the WiiM isn't in Home Assistant yet, add it first: **Settings → Devices & services → Add integration → LinkPlay**.
+WiiM devices usually show up there automatically as "discovered".
+
+You can also skip Home Assistant and talk to the WiiM directly. Set Speaker connection to `wiim` and put the WiiM's IP address
+in **WiiM IP address**. You can find the IP in the WiiM Home app.
+
+Click **Save**, then **Start** on the Info tab. Check the **Log** tab: it should end with `Application startup complete`.
+
+## 2. Open it
+
+Click **Open Web UI**, or go to `http://<your-home-assistant-ip>:8000` from any phone on your Wi-Fi.
+This is the address guests use. A QR code of it on the fridge works well. Guests don't need a Home Assistant account.
+
+To log in as the host, enter your name, tap **I'm the host** and enter the admin password.
+You'll then see the pause, skip and volume controls, and buttons to edit the queue.
+
+## 3. Add music
+
+**Local files.** Put music in Home Assistant's `media/music` folder. Then press **Rescan local library** on the host page.
+Ways to copy files in:
+* **Media** in the sidebar → `My media` → create a `music` folder → upload.
+* The **Samba share** add-on: copy into `\\homeassistant\media\music` from your computer.
+
+Folders laid out as `Artist/Album/track.mp3` work best when files have no tags.
+To use a different folder, change **Music folder**. Anything under `/media` or `/share` works.
+
+**Spotify (optional, needs Spotify Premium).**
+1. Go to <https://developer.spotify.com/dashboard> → **Create app**.
+   * Redirect URI: `http://127.0.0.1:8000/spotify/callback`
+   * Tick **Web API**, then save.
+2. Copy the app's **Client ID** and **Client secret** into the add-on options. Then save and restart the add-on.
+3. On the jukebox host page, press **Connect Spotify** and approve.
+   Spotify then sends you to a `127.0.0.1` page that won't load. That's expected.
+   **Copy that page's full address** from the address bar and paste it into the box on the host page. Then press **Finish**.
+   You only do this once.
+4. On your phone, open Spotify and play something on the WiiM once, so Spotify knows about it.
+   Then press **Show Spotify devices** on the host page. Put the WiiM's name in **Spotify device name**, then save and restart.
+
+## How the fairness works
+
+* **Importance.** Each guest's 1st track counts 100%. Their 2nd counts 50%, 3rd 33%, 4th 25%, and so on.
+* **Shuffled in.** A new track lands in a random spot in the queue. Lower importance pushes it towards the back.
+* **Play next.** A guest's first "play next" request always wins. After that the odds drop to 50%, 33%, 25%…
+* The host can reorder or remove anything, skip, pause, reset a guest's counts, or ban someone.
+
+Change **Importance decay** or **Play-next decay** to make the rules gentler (e.g. `0.5`) or stricter (e.g. `2`).
+Set either to `0` to turn that rule off.
+
+## Troubleshooting
+
+* **The host page shows "didn't start on the speaker".**
+  For local files, the WiiM couldn't fetch the file. Set **Jukebox address** to `http://<your-HA-ip>:8000` and restart.
+  For Spotify, check the device name, and play something on the WiiM from the Spotify app once.
+* **Guests can't open the page.** Make sure their phones are on the same Wi-Fi as Home Assistant. Check that port 8000
+  hasn't been changed on the add-on's Configuration tab, under Network.
+* **Someone lost their name** (e.g. they switched phones). On the host page, press 🗑 next to them in the guest list.
+  That frees the name.
+
+Only use this on your home network. Don't forward port 8000 to the internet.
