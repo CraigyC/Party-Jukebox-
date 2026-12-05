@@ -3,11 +3,32 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 from pathlib import Path
 
 from .db import DB
 
 log = logging.getLogger("jukebox.library")
+
+# folders NAS boxes and operating systems keep inside shares; often unreadable and never music
+SKIP_DIRS = {"$recycle.bin", "system volume information", "lost+found"}
+
+
+def _skip_dir(name: str) -> bool:
+    return name[:1] in ".#@" or name.lower() in SKIP_DIRS
+
+
+def _audio_files(root: Path):
+    """Walk the library, skipping system folders and anything we're not allowed to read."""
+    def on_error(err: OSError) -> None:
+        log.warning("skipping %s: %s", err.filename, err.strerror)
+
+    for dirpath, dirnames, filenames in os.walk(root, onerror=on_error, followlinks=True):
+        dirnames[:] = sorted(d for d in dirnames if not _skip_dir(d))
+        for name in sorted(filenames):
+            if not name.startswith(".") and Path(name).suffix.lower() in AUDIO_EXTS:
+                yield Path(dirpath) / name
+
 
 AUDIO_EXTS = {".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".aiff", ".aif", ".wma", ".ape"}
 
@@ -29,15 +50,17 @@ def scan(db: DB, music_dir: str) -> int:
         mutagen = None
 
     root = Path(music_dir)
-    if not root.is_dir():
+    try:
+        root_ok = root.is_dir()
+    except OSError:
+        root_ok = False
+    if not root_ok:
         log.warning("MUSIC_DIR %s does not exist; local library is empty", root)
         db.run("DELETE FROM library")
         return 0
 
     rows = []
-    for path in sorted(root.rglob("*")):
-        if path.suffix.lower() not in AUDIO_EXTS or not path.is_file():
-            continue
+    for path in _audio_files(root):
         rel = path.relative_to(root).as_posix()
         # sensible fallbacks for untagged files laid out as Artist/Album/Track
         parents = path.relative_to(root).parent.parts

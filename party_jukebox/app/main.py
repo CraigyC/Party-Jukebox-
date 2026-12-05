@@ -1,6 +1,7 @@
 """HTTP API + web UI."""
 from __future__ import annotations
 
+import asyncio
 import hmac
 import logging
 import secrets
@@ -66,11 +67,24 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
     spotify = Spotify(s, db)
     engine = Engine(s, db, spotify)
 
+    scan_lock = asyncio.Lock()
+
+    async def run_scan() -> int:
+        async with scan_lock:
+            try:
+                return await asyncio.to_thread(library.scan, db, s.music_dir)
+            except Exception:
+                log.exception("scanning the music folder failed")
+                return 0
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        library.scan(db, s.music_dir)
         if start_engine:
+            # scan in the background: a big (or slow, network-mounted) library mustn't block startup
+            app.state.scan_task = asyncio.create_task(run_scan())
             engine.start()
+        else:
+            await run_scan()
         yield
         await engine.stop()
 
@@ -325,8 +339,8 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
         return {"ok": True}
 
     @app.post("/api/admin/rescan")
-    def rescan(_: dict = Depends(admin_user)):
-        return {"tracks": library.scan(db, s.music_dir)}
+    async def rescan(_: dict = Depends(admin_user)):
+        return {"tracks": await run_scan()}
 
     # -- media for the speaker -------------------------------------------------
     @app.get("/media/{name}")

@@ -215,3 +215,29 @@ def test_spotify_connect_by_pasting_redirect_url(tmp_path, monkeypatch):
         assert host.post("/spotify/complete", json={"url": bad}).status_code == 400
         assert host.post("/spotify/complete", json={"url": pasted}).status_code == 200
         assert got == ["abc"] and host.get("/api/state").json()["sources"]["spotify"]
+
+
+def test_scan_skips_nas_folders_and_unreadable_dirs(tmp_path, monkeypatch):
+    import os
+
+    from app import library
+    from app.db import DB
+
+    music = tmp_path / "Daphne_Music"
+    make_wav(music / "Artist" / "Album" / "Good.wav")
+    for junk in ("#recycle", "@eaDir", ".AppleDouble"):
+        make_wav(music / junk / "Junk.wav")
+    make_wav(music / "Locked" / "Hidden.wav")
+
+    real_scandir = os.scandir
+
+    def scandir(path="."):
+        if os.path.basename(os.fspath(path)) == "Locked":
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    db = DB(":memory:")
+    assert library.scan(db, str(music)) == 1
+    row = db.one("SELECT * FROM library")
+    assert (row["title"], row["artist"], row["album"]) == ("Good", "Artist", "Album")
