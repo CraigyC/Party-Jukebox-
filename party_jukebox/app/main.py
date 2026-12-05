@@ -127,6 +127,11 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
 
     # -- login -------------------------------------------------------------
 
+    @app.get("/api/info")
+    def info():
+        """What the login page needs to know before anyone is logged in."""
+        return {"pin_required": bool(s.party_pin), "pin_numeric": s.party_pin.isdigit(), "version": __version__}
+
     @app.post("/api/login")
     def login(body: LoginIn, request: Request):
         name = " ".join(body.name.split())

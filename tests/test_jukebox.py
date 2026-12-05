@@ -288,3 +288,10 @@ def test_version_matches_addon_config():
 
     cfg = yaml.safe_load((Path(__file__).parents[1] / "party_jukebox" / "config.yaml").read_text())
     assert cfg["version"] == __version__
+
+
+def test_login_page_knows_whether_a_pin_is_needed(setup):
+    app, *_ = setup
+    with TestClient(app) as anon:
+        info = anon.get("/api/info").json()
+        assert info["pin_required"] is True and info["pin_numeric"] is True
