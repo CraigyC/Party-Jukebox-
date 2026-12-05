@@ -181,6 +181,7 @@
         <p class="help" id="sp-devlist"></p>
       </div>
       <div class="row">
+        <span class="badge" id="lib-status"></span>
         <button id="rescan">Rescan local library</button>
         <button id="clear">Clear queue</button>
       </div>
@@ -189,6 +190,7 @@
         <table><thead><tr><th>Name</th><th>Added</th><th>Next imp.</th><th>Next reqs</th><th></th></tr></thead>
           <tbody id="users"></tbody></table>
       </div>
+      <p class="help" id="version" style="margin:0"></p>
     </div>
   </section>
 </main>
@@ -306,9 +308,16 @@ function render(d) {
   if (state.src === "spotify" && !d.sources.spotify) {
     note.textContent = d.spotify_configured ? "Spotify isn't connected yet - ask the host." : "Spotify isn't set up on this jukebox. Try the local library.";
     note.classList.remove("hidden");
+  } else if (state.src === "local" && d.library.scanning) {
+    note.textContent = `Scanning the music library… ${d.library.tracks} tracks found so far. Search again in a moment for more.`;
+    note.classList.remove("hidden");
   } else if (state.src === "local" && !d.sources.local) {
     note.textContent = "The local library is empty."; note.classList.remove("hidden");
   } else note.classList.add("hidden");
+  $("#lib-status").textContent = d.library.scanning
+    ? `Scanning… ${d.library.files_seen} files looked at, ${d.library.tracks} tracks so far`
+    : `${d.library.tracks} local tracks`;
+  $("#version").textContent = `Party Jukebox v${d.version}`;
   $("#sp-status").textContent = d.sources.spotify ? "connected" : d.spotify_configured ? "not connected" : "not configured";
   $("#sp-connect").classList.toggle("hidden", d.sources.spotify || !d.spotify_configured);
   $("#sp-disconnect").classList.toggle("hidden", !d.sources.spotify);
@@ -411,7 +420,10 @@ $("#vol").oninput = (e) => {
   clearTimeout(volTimer);
   volTimer = setTimeout(() => api("/api/volume", { method: "POST", body: { volume: +e.target.value } }).catch((x) => toast(x.message, "bad")), 250);
 };
-$("#rescan").onclick = async () => { try { const r = await api("/api/admin/rescan", { method: "POST" }); toast(`Found ${r.tracks} local tracks`, "good"); refresh(); } catch (e) { toast(e.message, "bad"); } };
+$("#rescan").onclick = async () => {
+  try { await api("/api/admin/rescan", { method: "POST" }); toast("Rescanning the music library - progress shows next to the button"); refresh(); }
+  catch (e) { toast(e.message, "bad"); }
+};
 $("#clear").onclick = async () => { if (!confirm("Remove every track from the queue?")) return; await api("/api/queue/clear", { method: "POST" }); refresh(); };
 $("#sp-finish").onclick = async () => {
   try { await api("/spotify/complete", { method: "POST", body: { url: $("#sp-url").value } }); $("#sp-url").value = ""; toast("Spotify connected 🎉", "good"); refresh(); }

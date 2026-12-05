@@ -241,3 +241,50 @@ def test_scan_skips_nas_folders_and_unreadable_dirs(tmp_path, monkeypatch):
     assert library.scan(db, str(music)) == 1
     row = db.one("SELECT * FROM library")
     assert (row["title"], row["artist"], row["album"]) == ("Good", "Artist", "Album")
+
+
+def test_rescan_only_rereads_new_or_changed_files(tmp_path, monkeypatch):
+    from app import library
+    from app.db import DB
+
+    music = tmp_path / "music"
+    for i in range(3):
+        make_wav(music / "A" / f"T{i}.wav")
+    db = DB(":memory:")
+    assert library.scan(db, str(music)) == 3
+
+    reads = []
+    real = library._read_track
+    monkeypatch.setattr(library, "_read_track", lambda p, r, m: reads.append(p.name) or real(p, r, m))
+    make_wav(music / "A" / "New.wav")
+    (music / "A" / "T0.wav").unlink()
+    assert library.scan(db, str(music)) == 3
+    assert reads == ["New.wav"]
+    assert {r["title"] for r in db.all("SELECT title FROM library")} == {"T1", "T2", "New"}
+    assert library.progress["running"] is False and library.progress["tracks"] == 3
+
+
+def test_old_database_is_upgraded(tmp_path):
+    import sqlite3
+
+    from app import library
+    from app.db import DB
+
+    path = tmp_path / "old.db"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE library (id TEXT PRIMARY KEY, path TEXT NOT NULL, title TEXT NOT NULL,"
+                " artist TEXT NOT NULL DEFAULT '', album TEXT NOT NULL DEFAULT '', duration_ms INTEGER NOT NULL DEFAULT 0)")
+    con.execute("INSERT INTO library VALUES ('x', 'A/T.wav', 'T', 'A', '', 0)")
+    con.commit(); con.close()
+    make_wav(tmp_path / "music" / "A" / "T.wav")
+    db = DB(str(path))
+    assert library.scan(db, str(tmp_path / "music")) == 1
+
+
+def test_version_matches_addon_config():
+    import yaml
+
+    from app import __version__
+
+    cfg = yaml.safe_load((Path(__file__).parents[1] / "party_jukebox" / "config.yaml").read_text())
+    assert cfg["version"] == __version__

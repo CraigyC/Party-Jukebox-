@@ -43,7 +43,9 @@ CREATE TABLE IF NOT EXISTS library (
     title TEXT NOT NULL,
     artist TEXT NOT NULL DEFAULT '',
     album TEXT NOT NULL DEFAULT '',
-    duration_ms INTEGER NOT NULL DEFAULT 0
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    mtime REAL NOT NULL DEFAULT 0,
+    size INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 """
@@ -57,7 +59,15 @@ class DB:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.executescript(SCHEMA)
+        self._migrate()
         self.lock = threading.RLock()
+
+    def _migrate(self) -> None:
+        """Bring databases created by older versions up to date."""
+        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(library)")}
+        for col, decl in (("mtime", "REAL NOT NULL DEFAULT 0"), ("size", "INTEGER NOT NULL DEFAULT 0")):
+            if col not in cols:
+                self.conn.execute(f"ALTER TABLE library ADD COLUMN {col} {decl}")
 
     # -- helpers ---------------------------------------------------------
     def all(self, sql: str, *args: Any) -> list[dict]:

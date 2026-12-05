@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import fairness, library
+from . import __version__, fairness, library
 from .config import Settings, load_settings
 from .db import DB
 from .engine import Engine
@@ -79,6 +79,7 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        log.info("Party Jukebox %s starting; music folder: %s", __version__, s.music_dir)
         if start_engine:
             # scan in the background: a big (or slow, network-mounted) library mustn't block startup
             app.state.scan_task = asyncio.create_task(run_scan())
@@ -179,6 +180,9 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
             "paused": engine.paused,
             "error": engine.last_error if user["is_admin"] else "",
             "sources": {"spotify": spotify.connected, "local": bool(db.one("SELECT 1 FROM library LIMIT 1"))},
+            "library": {"scanning": library.progress["running"], "tracks": library.progress["tracks"],
+                        "files_seen": library.progress["files_seen"]},
+            "version": __version__,
             "spotify_configured": spotify.configured,
         }
 
@@ -340,7 +344,10 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
 
     @app.post("/api/admin/rescan")
     async def rescan(_: dict = Depends(admin_user)):
-        return {"tracks": await run_scan()}
+        if library.progress["running"]:
+            return {"started": False, "scanning": True}
+        app.state.scan_task = asyncio.create_task(run_scan())
+        return {"started": True, "scanning": True}
 
     # -- media for the speaker -------------------------------------------------
     @app.get("/media/{name}")
