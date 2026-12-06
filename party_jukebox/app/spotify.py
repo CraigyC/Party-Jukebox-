@@ -155,15 +155,25 @@ class Spotify:
                 if found:
                     return found[0]
             return None
-        for test in (lambda d: "wiim" in d.get("name", "").lower(), lambda d: d.get("is_active")):
+        speakers = [d for d in devices if (d.get("type") or "").lower() in ("speaker", "avr", "stb")]
+        for test in (lambda d: "wiim" in d.get("name", "").lower(), lambda d: len(speakers) == 1 and d in speakers):
             found = [d for d in devices if test(d)]
             if found:
                 return found[0]
         return devices[0] if len(devices) == 1 else None
 
+    def choose_device(self, device_id: str | None) -> None:
+        """Remember the speaker the host picked on the host page (overrides automatic choice)."""
+        self.db.set_kv("spotify_device_id", device_id)
+        self._device_id = device_id
+
     async def _device(self) -> str:
         if self._device_id:
             return self._device_id
+        chosen = self.db.get_kv("spotify_device_id")
+        if chosen:
+            self._device_id = chosen
+            return chosen
         devices = await self.devices()
         dev = self.pick_device(devices, self.s.spotify_device_name)
         if dev:
@@ -174,7 +184,8 @@ class Spotify:
         if self.s.spotify_device_name:
             what = f"Spotify can't see a speaker called '{self.s.spotify_device_name}'."
         elif devices:
-            what = "Couldn't tell which Spotify speaker is the WiiM; set 'Spotify device name' in the add-on options."
+            what = ("Couldn't tell which Spotify device is the WiiM. On the host page press 'Show Spotify devices' "
+                    "and tap 'Use this' next to it.")
         else:
             what = "Spotify can't see the WiiM right now."
         raise SpotifyError(
@@ -198,8 +209,12 @@ class Spotify:
                 # idle Connect speakers often need waking up before they'll take a play command
                 await self._transfer(device)
                 await self._call("PUT", "/me/player/play", params={"device_id": device}, json=body)
-        except SpotifyError:
+        except SpotifyError as e:
             self._device_id = None  # device ids can change after a reboot; look it up again next time
+            if e.status == 404 and self.db.get_kv("spotify_device_id"):
+                raise SpotifyError(
+                    "Spotify couldn't reach the chosen speaker. Make sure the WiiM is on, play any song on it once "
+                    "from the Spotify app, then try again (or pick it again under 'Show Spotify devices').", 404) from e
             raise
         # don't let Spotify wander off into autoplay/shuffle after our single track
         for path, value in (("/me/player/repeat", "off"), ("/me/player/shuffle", "false")):

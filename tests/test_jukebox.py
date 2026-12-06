@@ -382,3 +382,48 @@ def test_spotify_explains_when_it_cannot_see_the_wiim(tmp_path):
     with pytest.raises(SpotifyError) as err:
         aio.run(sp.play("track1"))
     assert "can't see the WiiM" in str(err.value) and "play any song on the WiiM once" in str(err.value)
+
+
+def test_lone_speaker_is_picked_even_with_coded_names():
+    from app.spotify import Spotify
+
+    devs = [{"id": "1", "name": "55a4223000a8f26fef3c848b19a61ebc1ab5947b", "type": "Smartphone"},
+            {"id": "2", "name": "d2a3612dccbfdb686ef80730259243a588d1fc4a", "type": "Speaker"},
+            {"id": "3", "name": "898c418110915c8a3120b2e50d669c02c263891f", "type": "Computer"}]
+    assert Spotify.pick_device(devs)["id"] == "2"
+    devs.append({"id": "4", "name": "33ca4d767fdfd3ca0fb7fd030738418b7d6cfcc4", "type": "Speaker"})
+    assert Spotify.pick_device(devs) is None  # two speakers: the host has to choose
+
+
+def test_host_can_choose_the_spotify_device(tmp_path, monkeypatch):
+    import asyncio as aio
+
+    s = Settings(admin_password="pw", db_path=str(tmp_path / "j.db"), music_dir=str(tmp_path),
+                 spotify_client_id="a" * 32, spotify_client_secret="b" * 32)
+    app = create_app(s, start_engine=False)
+    sp = app.state.spotify
+    devices = [{"id": "dev-a", "name": "55a4223000a8f26fef3c848b19a61ebc1ab5947b", "type": "Speaker", "is_active": False},
+               {"id": "dev-b", "name": "33ca4d767fdfd3ca0fb7fd030738418b7d6cfcc4", "type": "Speaker", "is_active": True}]
+
+    async def fake_devices():
+        return devices
+
+    played = []
+
+    async def fake_call(method, path, **kw):
+        played.append((method, path, kw.get("params", {}).get("device_id")))
+
+    monkeypatch.setattr(sp, "devices", fake_devices)
+    monkeypatch.setattr(sp, "_call", fake_call)
+    with TestClient(app) as host, TestClient(app) as guest:
+        host.post("/api/login", json={"name": "Host", "admin_password": "pw"})
+        guest.post("/api/login", json={"name": "Guest"})
+        listed = host.get("/api/admin/spotify-devices").json()
+        assert [d["chosen"] for d in listed] == [False, False]
+        assert guest.post("/api/admin/spotify-device", json={"id": "dev-b"}).status_code == 403
+        assert host.post("/api/admin/spotify-device", json={"id": "dev-b"}).status_code == 200
+        assert [d["chosen"] for d in host.get("/api/admin/spotify-devices").json()] == [False, True]
+
+    sp._device_id = None  # choice must survive a restart: it's read back from the database
+    aio.run(sp.play("t1"))
+    assert ("PUT", "/me/player/play", "dev-b") in played

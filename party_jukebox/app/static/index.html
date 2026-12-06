@@ -190,7 +190,7 @@
             <button id="sp-finish">Finish</button></div>
         </div>
         <div id="sp-problem" class="err hidden"></div>
-        <p class="help" id="sp-devlist"></p>
+        <div class="help" id="sp-devlist"></div>
       </div>
       <div class="row">
         <span class="badge" id="lib-status"></span>
@@ -456,12 +456,30 @@ $("#sp-finish").onclick = async () => {
   catch (e) { toast(e.message, "bad"); }
 };
 $("#sp-disconnect").onclick = async () => { await api("/spotify/disconnect", { method: "POST" }); refresh(); };
-$("#sp-devices").onclick = async () => {
+const DEVICE_ICONS = { speaker: "🔊", avr: "🔊", stb: "📺", tv: "📺", smartphone: "📱", tablet: "📱", computer: "💻", castaudio: "🔊", castvideo: "📺" };
+async function showDevices() {
+  const box = $("#sp-devlist");
   try {
     const ds = await api("/api/admin/spotify-devices");
-    $("#sp-devlist").textContent = ds.length ? "Devices: " + ds.map((d) => `${d.name}${d.active ? " (active)" : ""}`).join(", ") + ". Put the WiiM's name in SPOTIFY_DEVICE_NAME."
-      : "No devices visible. Open Spotify on your phone and pick the WiiM once so it shows up.";
-  } catch (e) { $("#sp-devlist").textContent = e.message; }
+    if (!ds.length) {
+      box.innerHTML = "Spotify can't see any devices. In the Spotify app on your phone, play any song on the WiiM once, then press the button again.";
+      return;
+    }
+    // names can come back as long codes; shorten those so the list stays readable
+    const label = (n) => /^[0-9a-f]{24,}$/i.test(n || "") ? `Unnamed device ${n.slice(0, 6)}…` : esc(n);
+    box.innerHTML = `<span>Tip: play something on the WiiM from the Spotify app, press the button again, and pick the one marked <b>playing</b>.</span>
+      <ul class="list" style="margin-top:8px">${ds.map((d) => `<li>
+        <span style="font-size:1.4rem">${DEVICE_ICONS[(d.type || "").toLowerCase()] || "🎵"}</span>
+        <div class="meta"><div class="t">${label(d.name)}${d.chosen ? ' <span class="badge hot">in use</span>' : ""}</div>
+        <div class="a">${esc(d.type || "device")}${d.active ? " · <b>playing</b>" : ""}${d.volume != null ? ` · vol ${d.volume}%` : ""}</div></div>
+        <div class="acts">${d.chosen ? "" : `<button data-dev="${esc(d.id)}">Use this</button>`}</div></li>`).join("")}</ul>`;
+  } catch (e) { box.textContent = e.message; }
+}
+$("#sp-devices").onclick = showDevices;
+$("#sp-devlist").onclick = async (e) => {
+  const b = e.target.closest("button[data-dev]"); if (!b) return;
+  try { await api("/api/admin/spotify-device", { method: "POST", body: { id: b.dataset.dev } }); toast("Spotify will play on that device", "good"); showDevices(); }
+  catch (err) { toast(err.message, "bad"); }
 };
 
 async function loadUsers() {

@@ -47,6 +47,10 @@ class VolumeIn(BaseModel):
     volume: int = Field(ge=0, le=100)
 
 
+class DeviceIn(BaseModel):
+    id: str = Field(default="", max_length=200)
+
+
 class SpotifyPasteIn(BaseModel):
     url: str = Field(max_length=4000)
 
@@ -415,10 +419,20 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
     @app.get("/api/admin/spotify-devices")
     async def spotify_devices(_: dict = Depends(admin_user)):
         try:
-            return [{"name": d.get("name"), "type": d.get("type"), "active": d.get("is_active")}
-                    for d in await spotify.devices()]
+            devices = await spotify.devices()
         except SpotifyError as e:
             raise HTTPException(502, str(e))
+        chosen = db.get_kv("spotify_device_id")
+        auto = spotify.pick_device(devices, s.spotify_device_name) if not chosen else None
+        return [{"id": d.get("id"), "name": d.get("name"), "type": d.get("type"), "active": d.get("is_active"),
+                 "volume": d.get("volume_percent"),
+                 "chosen": d.get("id") == chosen or (auto is not None and d.get("id") == auto.get("id"))}
+                for d in devices]
+
+    @app.post("/api/admin/spotify-device")
+    def choose_spotify_device(body: DeviceIn, _: dict = Depends(admin_user)):
+        spotify.choose_device(body.id or None)
+        return {"ok": True}
 
     return app
 
