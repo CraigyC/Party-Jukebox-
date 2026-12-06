@@ -11,11 +11,12 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import __version__, fairness, library
+from .art import ArtFinder
 from .config import Settings, load_settings
 from .db import DB
 from .engine import Engine
@@ -70,6 +71,10 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
         db.set_kv("secret_key", s.secret_key)
     spotify = Spotify(s, db)
     engine = Engine(s, db, spotify)
+    art = ArtFinder(db, s.music_dir, s.fetch_online_art, spotify)
+    # private link for the now-playing screen (tablet/TV), so it needs no login
+    screen_key = db.get_kv("screen_key") or secrets.token_urlsafe(12)
+    db.set_kv("screen_key", screen_key)
 
     scan_lock = asyncio.Lock()
 
@@ -112,6 +117,21 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
         if not user["is_admin"]:
             raise HTTPException(403, "Admins only")
         return user
+
+    def base_url(request: Request) -> str:
+        """The address guests should use. The configured one, unless that's a loopback address."""
+        configured = s.public_base_url.rstrip("/")
+        host = urlparse(configured).hostname or ""
+        if host and host not in ("127.0.0.1", "localhost", "::1"):
+            return configured
+        return str(request.base_url).rstrip("/")
+
+    def screen_allowed(request: Request, key: str) -> bool:
+        if key and hmac.compare_digest(key, screen_key):
+            return True
+        uid = request.session.get("uid")
+        u = db.user(uid) if uid else None
+        return bool(u and u["is_admin"] and not u["banned"])
 
     def user_stats(user: dict) -> dict:
         return {
@@ -172,15 +192,16 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
 
     # -- state -------------------------------------------------------------
     def public_track(t: dict, index: int | None = None) -> dict:
-        keys = ("id", "source", "title", "artist", "album", "duration_ms", "art_url", "added_by",
-                "added_by_name", "importance", "play_next", "status", "position_ms")
+        keys = ("id", "source", "source_id", "title", "artist", "album", "duration_ms", "art_url", "art_large",
+                "added_by", "added_by_name", "importance", "play_next", "status", "position_ms", "replay",
+                "finished_at")
         out = {k: t.get(k) for k in keys if k in t}
         if index is not None:
             out["index"] = index
         return out
 
     @app.get("/api/state")
-    def state(user: dict = Depends(current_user)):
+    def state(request: Request, user: dict = Depends(current_user)):
         now = engine.now_playing()
         return {
             "me": user_stats(user),
@@ -196,27 +217,37 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
             "spotify_configured": spotify.configured,
             "player": s.player if user["is_admin"] else "",
             "spotify_problem": spotify.config_problem() if user["is_admin"] else "",
+            "screen_url": f"{base_url(request)}/screen?key={screen_key}" if user["is_admin"] else "",
+            "guest_url": base_url(request),
+            "replay_importance": s.replay_importance,
         }
 
     # -- search ------------------------------------------------------------
     @app.get("/api/search")
     async def search(q: str = "", source: str = "spotify", user: dict = Depends(current_user)):
         if source == "local":
-            rows = library.search(db, q)
-            return [{"source": "local", "source_id": r["id"], "title": r["title"], "artist": r["artist"],
-                     "album": r["album"], "duration_ms": r["duration_ms"], "art_url": ""} for r in rows]
-        if not q.strip():
+            rows = [{"source": "local", "source_id": r["id"], "title": r["title"], "artist": r["artist"],
+                     "album": r["album"], "duration_ms": r["duration_ms"], "art_url": f"/art/local/{r['id']}"}
+                    for r in library.search(db, q)]
+        elif not q.strip():
             return []
-        try:
-            return await spotify.search(q)
-        except SpotifyError as e:
-            raise HTTPException(502, str(e))
+        else:
+            try:
+                rows = await spotify.search(q)
+            except SpotifyError as e:
+                raise HTTPException(502, str(e))
+        marks = db.played_info(source, [r["source_id"] for r in rows])
+        for r in rows:
+            r.update(marks.get(r["source_id"], {"played_at": None, "queued": False}))
+        return rows
 
     # -- adding / requesting -------------------------------------------------
 
     def request_next(user: dict, track_id: int) -> dict:
         """Roll the dice on a play-next request. Every attempt lowers the user's future odds."""
-        granted, chance = fairness.roll_play_next(user["next_requests"], s.play_next_decay)
+        t = db.track(track_id) or {}
+        factor = s.replay_importance if t.get("replay") else 1.0
+        granted, chance = fairness.roll_play_next(user["next_requests"], s.play_next_decay, factor=factor)
         with db.transaction():
             db.run("UPDATE users SET next_requests=next_requests+1, next_granted=next_granted+? WHERE id=?",
                    int(granted), user["id"])
@@ -232,8 +263,9 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
             row = db.one("SELECT * FROM library WHERE id=?", body.source_id)
             if not row:
                 raise HTTPException(404, "Track not found in the local library")
+            art_path = f"/art/local/{row['id']}"
             meta = {"title": row["title"], "artist": row["artist"], "album": row["album"],
-                    "duration_ms": row["duration_ms"], "art_url": ""}
+                    "duration_ms": row["duration_ms"], "art_url": art_path, "art_large": art_path}
         elif body.source == "spotify":
             try:
                 meta = await spotify.get_track(body.source_id)
@@ -245,21 +277,25 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
         if db.is_queued_or_playing(body.source, body.source_id):
             raise HTTPException(409, "That track is already in the queue")
 
+        replay = db.last_played_at(body.source, body.source_id) is not None
         with db.transaction():
             fresh = db.user(user["id"])
             weight = fairness.importance(fresh["tracks_added"], s.importance_decay)
+            if replay:  # already played tonight: allowed, but it goes to the back of the line
+                weight *= max(0.0, min(s.replay_importance, 1.0))
             queue_len = len(db.queue())
             index = fairness.insertion_index(queue_len, weight, protected_front=db.play_next_count())
             tid = db.run(
-                "INSERT INTO tracks(source,source_id,title,artist,album,duration_ms,art_url,added_by,importance,added_at)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO tracks(source,source_id,title,artist,album,duration_ms,art_url,art_large,added_by,"
+                "importance,replay,added_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                 body.source, body.source_id, meta["title"], meta["artist"], meta["album"],
-                meta["duration_ms"], meta["art_url"], user["id"], weight, time.time(),
+                meta["duration_ms"], meta["art_url"], meta.get("art_large", ""), user["id"], weight,
+                int(replay), time.time(),
             )
             db.place(tid, index)
             db.run("UPDATE users SET tracks_added=tracks_added+1 WHERE id=?", user["id"])
 
-        result = {"id": tid, "importance": round(weight, 3), "requested": False, "granted": False}
+        result = {"id": tid, "importance": round(weight, 3), "replay": replay, "requested": False, "granted": False}
         if body.play_next:
             result.update(request_next(db.user(user["id"]), tid))
         result["position"] = next((i for i, t in enumerate(db.queue()) if t["id"] == tid), None)
@@ -360,6 +396,58 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
             return {"started": False, "scanning": True}
         app.state.scan_task = asyncio.create_task(run_scan())
         return {"started": True, "scanning": True}
+
+    # -- album art, QR codes, now-playing screen -----------------------------------
+    @app.get("/art/local/{track_id}")
+    async def local_art(track_id: str):
+        found = await asyncio.to_thread(art.local, track_id)
+        if found:
+            data, mime = found
+            return Response(data, media_type=mime, headers={"Cache-Control": "public, max-age=86400"})
+        row = db.one("SELECT artist, album, title FROM library WHERE id=?", track_id)
+        url = await art.online_url(row["artist"], row["album"], row["title"]) if row else None
+        if url:
+            return RedirectResponse(url, headers={"Cache-Control": "public, max-age=86400"})
+        raise HTTPException(404)
+
+    @app.get("/api/qr.svg")
+    def qr_code(request: Request, target: str = "guests", key: str = ""):
+        import segno
+
+        if not screen_allowed(request, key):
+            raise HTTPException(403)
+        if target == "screen":
+            uid = request.session.get("uid")
+            if not (uid and (db.user(uid) or {}).get("is_admin")):
+                raise HTTPException(403)
+            text = f"{base_url(request)}/screen?key={screen_key}"
+        else:
+            # guests' link carries the PIN, so scanning it is all they need to do
+            text = base_url(request) + "/" + (f"?pin={s.party_pin}" if s.party_pin else "")
+        import io
+
+        buf = io.BytesIO()  # a standalone SVG file (with its XML namespace), so <img> tags can show it
+        segno.make(text, error="m").save(buf, kind="svg", scale=8, border=2, dark="#000", light="#fff", xmldecl=False)
+        return Response(buf.getvalue(), media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
+
+    @app.get("/screen", response_class=HTMLResponse)
+    def screen_page():
+        return FileResponse(STATIC / "screen.html")
+
+    @app.get("/api/screen")
+    def screen_state(request: Request, key: str = ""):
+        if not screen_allowed(request, key):
+            raise HTTPException(403, "This screen link isn't valid. Open it from the host page.")
+        now = engine.now_playing()
+        return {
+            "now_playing": public_track(now) if now else None,
+            "up_next": [public_track(t, i) for i, t in enumerate(db.queue()[:5])],
+            "queue_length": len(db.queue()),
+            "paused": engine.paused,
+            "guest_url": base_url(request),
+            "pin": s.party_pin,
+            "guests": db.one("SELECT COUNT(*) AS n FROM users WHERE banned=0")["n"],
+        }
 
     # -- media for the speaker -------------------------------------------------
     @app.get("/media/{name}")

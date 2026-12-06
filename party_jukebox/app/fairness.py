@@ -13,6 +13,11 @@ Shuffling into the queue
       * importance 0.1  -> almost always near the end
     Tracks that won a "play next" request sit at the front and are never jumped.
 
+Replays
+    A song that has already played tonight can be added again, but its importance is
+    multiplied by REPLAY_IMPORTANCE (default 0.1), so it lands near the back of the queue,
+    and its play-next odds are scaled down by the same factor.
+
 Play-next requests
     A user's k-th request succeeds with probability 1 / (1 + decay * (k - 1)):
     100%, 50%, 33%, 25% ... with the default decay. Every attempt counts, won or lost.
@@ -44,6 +49,8 @@ def insertion_index(
     return protected_front + min(int(fraction * slots), slots - 1)
 
 
-def roll_play_next(requests_already_made: int, decay: float = 1.0, rng: random.Random | None = None) -> tuple[bool, float]:
-    chance = play_next_chance(requests_already_made, decay)
+def roll_play_next(requests_already_made: int, decay: float = 1.0, rng: random.Random | None = None,
+                   factor: float = 1.0) -> tuple[bool, float]:
+    """factor scales the odds down further, e.g. for songs that have already been played."""
+    chance = play_next_chance(requests_already_made, decay) * max(0.0, min(factor, 1.0))
     return (rng or random).random() < chance, chance

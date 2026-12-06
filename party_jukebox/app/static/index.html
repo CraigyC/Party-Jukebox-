@@ -16,6 +16,7 @@
     font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   body { padding: 0 16px 80px; max-width: 760px; margin: 0 auto; }
   button, input, select { font: inherit; color: inherit; }
+  a { color: inherit; text-decoration: none; }
   button { cursor: pointer; border: 0; border-radius: 10px; padding: 8px 12px; background: var(--panel2); }
   button:hover { filter: brightness(1.15); }
   button:disabled { opacity: .5; cursor: default; }
@@ -77,6 +78,12 @@
   .acts { display: flex; gap: 4px; flex: none; }
   .badge { display: inline-block; font-size: .7rem; padding: 1px 7px; border-radius: 99px; background: var(--panel2); color: var(--muted); margin-left: 4px; vertical-align: middle; }
   .badge:empty { display: none; }
+  .badge.played { background: #3a3256; color: #cbbfff; }
+  ul.list li.played .t, ul.list li.played .art { opacity: .7; }
+  .invite { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  .invite img.qr { width: 132px; height: 132px; background: #fff; border-radius: 10px; padding: 4px; flex: none; }
+  .invite .txt { flex: 1; min-width: 180px; }
+  .invite code { font-size: .85rem; word-break: break-all; color: var(--muted); }
   .badge.hot { background: var(--accent); color: white; }
   .src { font-size: .7rem; opacity: .7; }
 
@@ -192,6 +199,24 @@
         <div id="sp-problem" class="err hidden"></div>
         <div class="help" id="sp-devlist"></div>
       </div>
+      <div>
+        <b>Invite guests</b>
+        <div class="invite" style="margin-top:8px">
+          <img class="qr" id="qr-guests" alt="QR code for guests">
+          <div class="txt"><p class="help" style="margin:0 0 6px">Guests scan this to join. The PIN is filled in for them.</p>
+            <code id="guest-url"></code></div>
+        </div>
+      </div>
+      <div>
+        <b>Now-playing screen</b>
+        <div class="invite" style="margin-top:8px">
+          <img class="qr" id="qr-screen" alt="QR code for the now-playing screen">
+          <div class="txt"><p class="help" style="margin:0 0 6px">For a tablet or TV: big album art, what's next and the join code.
+            Scan this with the tablet's camera, or open the link on it. Tap the screen for full screen. Keep this link private.</p>
+            <div class="row"><a id="screen-open" target="_blank" rel="noopener"><button>Open screen</button></a>
+            <button id="screen-copy">Copy link</button></div></div>
+        </div>
+      </div>
       <div class="row">
         <span class="badge" id="lib-status"></span>
         <button id="rescan">Rescan local library</button>
@@ -243,7 +268,14 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const fmt = (ms) => { ms = Math.max(0, ms | 0); const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 const join = (...parts) => parts.filter(Boolean).join(" · ");
 const pct = (x) => `${Math.round(x * 100)}%`;
-const art = (t, cls = "") => t.art_url ? `<img class="art ${cls}" src="${esc(t.art_url)}" alt="">` : `<div class="art ${cls}">${t.source === "local" ? "💿" : "♪"}</div>`;
+const art = (t, cls = "") => t.art_url
+  ? `<img class="art ${cls}" src="${esc(t.art_url)}" alt="" loading="lazy" onerror="artFail(this)">`
+  : `<div class="art ${cls}">${t.source === "local" ? "💿" : "♪"}</div>`;
+window.artFail = (img) => { const d = document.createElement("div"); d.className = img.className; d.textContent = "💿"; img.replaceWith(d); };
+const ago = (ts) => {
+  const m = Math.round((Date.now() / 1000 - ts) / 60);
+  return m < 1 ? "just now" : m < 60 ? `${m} min ago` : `${Math.floor(m / 60)} h ${m % 60} min ago`;
+};
 
 /* ---------------- login ---------------- */
 function showLogin(err) {
@@ -366,15 +398,27 @@ function render(d) {
     }
     return `<li class="${mine ? "mine" : ""} ${t.play_next ? "next" : ""}">
       <span class="idx">${i + 1}</span>${art(t, "sm")}
-      <div class="meta"><div class="t">${esc(t.title)}${t.play_next ? '<span class="badge hot">requested</span>' : ""}</div>
+      <div class="meta"><div class="t">${esc(t.title)}${t.play_next ? '<span class="badge hot">requested</span>' : ""}${t.replay ? '<span class="badge played" title="Already played tonight, so it counts for less">replay</span>' : ""}</div>
       <div class="a">${join(esc(t.artist), `<span class="src">${t.source === "local" ? "💿" : "Spotify"}</span>`, esc(t.added_by_name || "someone"))}
       <span class="badge" title="importance">${pct(t.importance)}</span></div></div>
       <div class="acts">${acts.join("")}</div></li>`;
   }).join("");
 
-  $("#history").innerHTML = d.history.map((t) => `<li>${art(t, "sm")}
+  const inQueue = new Set([...d.queue, ...(d.now_playing ? [d.now_playing] : [])].map((t) => `${t.source}:${t.source_id}`));
+  state.history = d.history;
+  $("#history").innerHTML = d.history.map((t, i) => `<li class="played">${art(t, "sm")}
     <div class="meta"><div class="t">${esc(t.title)}${t.status !== "played" ? `<span class="badge">${t.status}</span>` : ""}</div>
-    <div class="a">${join(esc(t.artist), esc(t.added_by_name || "someone"))}</div></div></li>`).join("") || '<p class="muted small">Nothing yet.</p>';
+    <div class="a">${join(esc(t.artist), esc(t.added_by_name || "someone"), t.finished_at ? ago(t.finished_at) : "")}</div></div>
+    <div class="acts">${inQueue.has(`${t.source}:${t.source_id}`) ? '<span class="badge">in queue</span>'
+      : `<button class="icon" title="Play it again (goes near the back of the queue)" data-again="${i}">＋</button>`}</div></li>`).join("")
+    || '<p class="muted small">Nothing yet.</p>';
+  if (d.screen_url && !state.qrLoaded) {
+    state.qrLoaded = true;
+    $("#qr-guests").src = "/api/qr.svg";
+    $("#qr-screen").src = "/api/qr.svg?target=screen";
+    $("#screen-open").href = d.screen_url;
+  }
+  $("#guest-url").textContent = d.guest_url || "";
 }
 
 /* ---------------- search & add ---------------- */
@@ -394,28 +438,43 @@ async function doSearch() {
   try {
     const rows = await api(`/api/search?source=${state.src}&q=${encodeURIComponent(q)}`);
     state.results = rows;
-    const chance = state.me ? pct(state.me.next_request_chance) : "";
-    $("#results").innerHTML = rows.map((t, i) => `<li>${art(t, "sm")}
-      <div class="meta"><div class="t">${esc(t.title)}</div><div class="a">${join(esc(t.artist), esc(t.album), t.duration_ms ? fmt(t.duration_ms) : "")}</div></div>
-      <div class="acts"><button class="icon" title="Add and ask to play next (${chance} chance)" data-add="${i}" data-next="1">⏫</button>
-      <button class="primary icon" title="Add to queue" data-add="${i}">＋</button></div></li>`).join("")
-      || '<p class="muted small">No results.</p>';
+    const base = state.me ? state.me.next_request_chance : 1;
+    const replayFactor = (state.data && state.data.replay_importance) || 0.1;
+    $("#results").innerHTML = rows.map((t, i) => {
+      const played = !!t.played_at;
+      const chance = pct(base * (played ? replayFactor : 1));
+      const acts = t.queued ? '<span class="badge">in queue</span>'
+        : `<button class="icon" title="Add and ask to play next (${chance} chance)" data-add="${i}" data-next="1">⏫</button>
+           <button class="${played ? "" : "primary "}icon" title="${played ? "Already played - you can add it again, but it goes near the back" : "Add to queue"}" data-add="${i}">＋</button>`;
+      return `<li class="${played ? "played" : ""}">${art(t, "sm")}
+        <div class="meta"><div class="t">${esc(t.title)}${played ? `<span class="badge played">played ${ago(t.played_at)}</span>` : ""}</div>
+        <div class="a">${join(esc(t.artist), esc(t.album), t.duration_ms ? fmt(t.duration_ms) : "")}</div></div>
+        <div class="acts">${acts}</div></li>`;
+    }).join("") || '<p class="muted small">No results.</p>';
   } catch (e) { $("#results").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }
 
 $("#results").onclick = async (e) => {
   const b = e.target.closest("button[data-add]"); if (!b) return;
-  const t = state.results[+b.dataset.add];
+  await addTrack(state.results[+b.dataset.add], b, !!b.dataset.next);
+};
+$("#history").onclick = async (e) => {
+  const b = e.target.closest("button[data-again]"); if (!b) return;
+  await addTrack(state.history[+b.dataset.again], b, false);
+};
+
+async function addTrack(t, b, playNext) {
   b.disabled = true;
   try {
-    const r = await api("/api/queue", { method: "POST", body: { source: t.source, source_id: t.source_id, play_next: !!b.dataset.next } });
+    const r = await api("/api/queue", { method: "POST", body: { source: t.source, source_id: t.source_id, play_next: playNext } });
     const where = r.position != null ? ` at #${r.position + 1}` : "";
-    if (r.requested) toast(r.granted ? `🎉 "${t.title}" plays next!` : `Added${where} - play-next request didn't win (${pct(r.chance)} chance)`, r.granted ? "good" : "");
-    else toast(`Added "${t.title}"${where}`, "good");
+    const again = r.replay ? " (already played, so it counts for less)" : "";
+    if (r.requested) toast(r.granted ? `🎉 "${t.title}" plays next!` : `Added${where}${again} - play-next request didn't win (${pct(r.chance)} chance)`, r.granted ? "good" : "");
+    else toast(`Added "${t.title}"${where}${again}`, "good");
     b.closest("li").style.opacity = .4;
     refresh();
   } catch (err) { toast(err.message, "bad"); b.disabled = false; }
-};
+}
 
 /* ---------------- queue actions ---------------- */
 $("#queue").onclick = async (e) => {
@@ -453,6 +512,11 @@ $("#rescan").onclick = async () => {
   catch (e) { toast(e.message, "bad"); }
 };
 $("#clear").onclick = async () => { if (!confirm("Remove every track from the queue?")) return; await api("/api/queue/clear", { method: "POST" }); refresh(); };
+$("#screen-copy").onclick = async () => {
+  const url = state.data && state.data.screen_url;
+  try { await navigator.clipboard.writeText(url); toast("Screen link copied", "good"); }
+  catch { prompt("Copy this link:", url); }
+};
 $("#sp-finish").onclick = async () => {
   try { await api("/spotify/complete", { method: "POST", body: { url: $("#sp-url").value } }); $("#sp-url").value = ""; toast("Spotify connected 🎉", "good"); refresh(); }
   catch (e) { toast(e.message, "bad"); }
@@ -507,6 +571,9 @@ $("#users").onclick = async (e) => {
 setInterval(() => state.me && state.me.is_admin && !$("#app").classList.contains("hidden") && loadUsers(), 15000);
 
 /* ---------------- boot ---------------- */
+// arriving from the QR code: fill in the PIN, then tidy the address bar
+const qsPin = new URLSearchParams(location.search).get("pin");
+if (qsPin) { $("#l-pin").value = qsPin; history.replaceState(null, "", location.pathname); }
 api("/api/me").then(start).catch(() => showLogin());
 </script>
 </body>

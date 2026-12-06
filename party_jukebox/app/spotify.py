@@ -128,7 +128,9 @@ class Spotify:
             "artist": ", ".join(a["name"] for a in item.get("artists", [])),
             "album": (item.get("album") or {}).get("name", ""),
             "duration_ms": item.get("duration_ms", 0),
-            "art_url": images[-1]["url"] if images else "",
+            # Spotify lists images largest first (640, 300, 64 px): medium for lists, large for the screen
+            "art_url": (images[1] if len(images) > 1 else images[0])["url"] if images else "",
+            "art_large": images[0]["url"] if images else "",
         }
 
     async def search(self, query: str) -> list[dict]:

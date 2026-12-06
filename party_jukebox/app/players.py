@@ -39,8 +39,11 @@ class Player:
     # True when status().ident names the song the speaker is actually playing, so the engine can
     # notice the speaker moving on to something else (e.g. Music Assistant adding its own tracks)
     reports_track_changes = False
+    # True when the next track can be queued on the speaker ahead of time, for gapless playback
+    supports_preload = False
 
     async def play(self, track: dict, url: str | None) -> None: ...
+    async def preload(self, track: dict, url: str | None) -> None: ...
     async def status(self) -> Status: return Status()
     async def pause(self) -> None: ...
     async def resume(self) -> None: ...
@@ -220,6 +223,7 @@ class MusicAssistantPlayer(HomeAssistantPlayer):
 
     name = "music_assistant"
     reports_track_changes = True
+    supports_preload = True
 
     # ways of naming a Spotify track that different Music Assistant versions understand
     SPOTIFY_FORMATS = ("spotify://track/{id}", "https://open.spotify.com/track/{id}", "spotify:track:{id}")
@@ -228,10 +232,10 @@ class MusicAssistantPlayer(HomeAssistantPlayer):
         super().__init__(*args, **kwargs)
         self._spotify_format: str | None = None  # the format that worked last time
 
-    async def _play_media(self, media_id: str, **extra) -> None:
-        # one track at a time: the jukebox decides what comes next, so replace MA's queue each time
+    async def _play_media(self, media_id: str, enqueue: str = "replace", **extra) -> None:
+        # "replace" starts it now; "next" queues it right after the current song (for gapless playback)
         await self._service("music_assistant", "play_media", media_id=media_id, media_type="track",
-                            enqueue="replace", radio_mode=False, **extra)
+                            enqueue=enqueue, radio_mode=False, **extra)
 
     @staticmethod
     def _not_found(e: ServiceError) -> bool:
@@ -239,10 +243,16 @@ class MusicAssistantPlayer(HomeAssistantPlayer):
                                                  or "invalid" in e.body.lower())
 
     async def play(self, track, url):
+        await self._send(track, url, "replace")
+
+    async def preload(self, track, url):
+        await self._send(track, url, "next")
+
+    async def _send(self, track, url, enqueue: str):
         if track["source"] != "spotify":
             if not url:
                 raise RuntimeError("nothing to play")
-            await self._play_media(url)
+            await self._play_media(url, enqueue)
             return
 
         formats = list(self.SPOTIFY_FORMATS)
@@ -251,7 +261,7 @@ class MusicAssistantPlayer(HomeAssistantPlayer):
             formats.insert(0, self._spotify_format)
         for fmt in formats:
             try:
-                await self._play_media(fmt.format(id=track["source_id"]))
+                await self._play_media(fmt.format(id=track["source_id"]), enqueue)
                 if fmt != self._spotify_format:
                     log.info("Music Assistant accepts Spotify tracks as %s", fmt.format(id="<id>"))
                 self._spotify_format = fmt
@@ -262,7 +272,7 @@ class MusicAssistantPlayer(HomeAssistantPlayer):
         # last resort: let Music Assistant search its own providers by title and artist
         first_artist = (track.get("artist") or "").split(",")[0].strip()
         try:
-            await self._play_media(track["title"], **({"artist": first_artist} if first_artist else {}))
+            await self._play_media(track["title"], enqueue, **({"artist": first_artist} if first_artist else {}))
             log.info("Music Assistant found '%s' by searching for it", track["title"])
         except ServiceError as e:
             if self._not_found(e):

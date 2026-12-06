@@ -591,3 +591,226 @@ def test_music_assistant_tries_other_spotify_formats_then_search(tmp_path):
 
     accept.add("Papua New Guinea")
     aio.run(ma.play(track, None))
+
+
+# ---------------------------------------------------------------- gapless playback
+class _FakeGaplessMA:
+    """Pretends to be Music Assistant: tracks what was played/queued and what the speaker shows."""
+
+    def __init__(self):
+        from app.players import Status
+
+        self.reports_track_changes = True
+        self.supports_preload = True
+        self.now = Status("stopped")
+        self.played, self.preloaded = [], []
+
+    async def play(self, track, url):
+        self.played.append(track["title"])
+
+    async def preload(self, track, url):
+        self.preloaded.append(track["title"])
+
+    async def status(self):
+        return self.now
+
+    async def stop(self):
+        pass
+
+
+def _gapless_setup(setup, monkeypatch, n=3):
+    from app import engine as engmod
+
+    app, admin, alice, bob = setup
+    for i in local_ids(alice)[:n]:
+        alice.post("/api/queue", json={"source": "local", "source_id": i})
+    engine = app.state.engine
+    ma = _FakeGaplessMA()
+    engine.local = engine.spotify = ma
+    clock = [1000.0]
+    monkeypatch.setattr(engmod.time, "time", lambda: clock[0])
+    return app, engine, ma, clock
+
+
+def test_gapless_queues_next_song_early_and_takes_over_without_restarting(setup, monkeypatch):
+    import asyncio as aio
+
+    from app.players import Status
+
+    app, engine, ma, clock = _gapless_setup(setup, monkeypatch)
+    order = [t["title"] for t in app.state.db.queue()]
+
+    async def run():
+        await engine.tick()                                   # first song starts
+        first = engine.now_playing()["title"]
+        clock[0] += 10
+        ma.now = Status("playing", 10_000, 200_000, f"{first}|A")
+        await engine.tick()
+        assert ma.preloaded == []                             # not near the end yet
+        clock[0] += 180
+        ma.now = Status("playing", 190_000, 200_000, f"{first}|A")
+        await engine.tick()
+        assert ma.preloaded == [order[1]]                     # queued ahead, 10s before the end
+        await engine.tick()
+        assert ma.preloaded == [order[1]]                     # only once
+        clock[0] += 12
+        ma.now = Status("playing", 1_000, 210_000, f"{order[1]}|A")  # speaker rolled straight on
+        await engine.tick()
+        assert engine.now_playing()["title"] == order[1]
+        assert ma.played == [first]                           # no restart: it was already playing
+        clock[0] += 10
+        ma.now = Status("playing", 11_000, 210_000, f"{order[1]}|A")
+        await engine.tick()                                   # title matches: nothing restarted
+        assert ma.played == [first]
+
+    aio.run(run())
+    assert [h["status"] for h in app.state.db.history()][:1] == ["played"]
+
+
+def test_gapless_falls_back_when_queue_changed_after_preloading(setup, monkeypatch):
+    import asyncio as aio
+
+    from app.players import Status
+
+    app, engine, ma, clock = _gapless_setup(setup, monkeypatch)
+    db = app.state.db
+
+    async def run():
+        await engine.tick()
+        first = engine.now_playing()["title"]
+        clock[0] += 10
+        ma.now = Status("playing", 10_000, 200_000, f"{first}|A")
+        await engine.tick()
+        clock[0] += 180
+        ma.now = Status("playing", 192_000, 200_000, f"{first}|A")
+        await engine.tick()
+        preloaded = ma.preloaded[0]
+        q = db.queue()
+        db.place(q[1]["id"], 0)                               # host reorders after we preloaded
+        wanted = db.queue()[0]["title"]
+        clock[0] += 10
+        ma.now = Status("playing", 1_000, 200_000, f"{preloaded}|A")
+        await engine.tick()
+        assert engine.now_playing()["title"] == wanted and ma.played[-1] == wanted
+
+    aio.run(run())
+
+
+def test_gapless_corrects_speaker_playing_something_else(setup, monkeypatch):
+    import asyncio as aio
+
+    from app.players import Status
+
+    app, engine, ma, clock = _gapless_setup(setup, monkeypatch)
+
+    async def run():
+        await engine.tick()
+        first = engine.now_playing()["title"]
+        clock[0] += 10
+        ma.now = Status("playing", 10_000, 200_000, f"{first}|A")
+        await engine.tick()
+        clock[0] += 180
+        ma.now = Status("playing", 192_000, 200_000, f"{first}|A")
+        await engine.tick()
+        nxt = ma.preloaded[0]
+        clock[0] += 10
+        ma.now = Status("playing", 1_000, 200_000, "Totally Different Radio Tune|X")
+        await engine.tick()                                   # adopted provisionally
+        assert engine.now_playing()["title"] == nxt
+        clock[0] += 8
+        ma.now = Status("playing", 9_000, 200_000, "Totally Different Radio Tune|X")
+        await engine.tick()                                   # settled: wrong song -> restart ours
+        assert ma.played[-1] == nxt
+
+    aio.run(run())
+
+
+# ---------------------------------------------------------------- replays, art, QR, screen
+def test_played_songs_are_marked_and_can_be_added_again_at_low_importance(setup):
+    import asyncio as aio
+
+    app, admin, alice, bob = setup
+    sid = local_ids(alice)[0]
+    alice.post("/api/queue", json={"source": "local", "source_id": sid})
+    engine = app.state.engine
+
+    async def play_through():
+        await engine.tick()
+        await engine.tick()
+        engine.local.started -= 3600
+        await engine.tick()
+
+    aio.run(play_through())
+    res = {r["source_id"]: r for r in bob.get("/api/search", params={"source": "local"}).json()}
+    assert res[sid]["played_at"] and not res[sid]["queued"]
+
+    r = bob.post("/api/queue", json={"source": "local", "source_id": sid}).json()
+    assert r["replay"] is True and r["importance"] == pytest.approx(0.1)   # bob's 1st track x 0.1
+    res = {r["source_id"]: r for r in bob.get("/api/search", params={"source": "local"}).json()}
+    assert res[sid]["queued"]
+    q = bob.get("/api/state").json()["queue"]
+    assert q[0]["replay"] == 1
+
+    # play-next odds are scaled down too: 100% x 0.1
+    tid = q[0]["id"]
+    r = bob.post(f"/api/queue/{tid}/request-next").json()
+    assert r["chance"] == pytest.approx(0.1)
+
+
+def test_local_album_art_from_folder_and_embedded(setup, tmp_path):
+    import io
+
+    from mutagen.id3 import APIC, ID3
+    from mutagen.mp3 import MP3  # noqa: F401  (ensures mp3 support is present)
+
+    app, admin, alice, bob = setup
+    db = app.state.db
+    music = Path(app.state.settings.music_dir)
+    rows = {r["path"]: r["id"] for r in db.all("SELECT id, path FROM library")}
+    # folder image for "Artist 0"
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 20
+    (music / "Artist 0" / "cover.png").write_bytes(png)
+    folder_track = next(i for p, i in rows.items() if p.startswith("Artist 0/"))
+    with TestClient(app) as anon:
+        r = anon.get(f"/art/local/{folder_track}")
+        assert r.status_code == 200 and r.headers["content-type"] == "image/png" and r.content == png
+
+    # embedded art in an MP3 (ID3 APIC) without any folder image
+    mp3_dir = music / "Embedded"
+    mp3_dir.mkdir()
+    mp3 = mp3_dir / "song.mp3"
+    mp3.write_bytes(b"\xff\xfb\x90\x00" + b"\x00" * 417 * 4)
+    tags = ID3()
+    tags.add(APIC(encoding=3, mime="image/jpeg", type=3, desc="cover", data=b"\xff\xd8jpegdata"))
+    tags.save(str(mp3))
+    from app import library
+    library.scan(db, str(music))
+    mp3_id = db.one("SELECT id FROM library WHERE path='Embedded/song.mp3'")["id"]
+    app.state.settings.fetch_online_art = False
+    with TestClient(app) as anon:
+        r = anon.get(f"/art/local/{mp3_id}")
+        assert r.status_code == 200 and r.content == b"\xff\xd8jpegdata"
+        no_art = next(i for p, i in rows.items() if p.startswith("Artist 1/"))
+        assert anon.get(f"/art/local/{no_art}").status_code == 404
+    del io
+
+
+def test_qr_code_and_screen_access(setup):
+    app, admin, alice, bob = setup
+    st = admin.get("/api/state").json()
+    assert "/screen?key=" in st["screen_url"]
+    key = st["screen_url"].split("key=")[1]
+    assert alice.get("/api/state").json()["screen_url"] == ""          # guests don't get the link
+
+    svg = admin.get("/api/qr.svg").text
+    assert svg.startswith("<svg") and "xmlns=\"http://www.w3.org/2000/svg\"" in svg and "path" in svg
+    assert alice.get("/api/qr.svg").status_code == 403
+    assert alice.get("/api/qr.svg", params={"target": "screen", "key": key}).status_code == 403
+
+    with TestClient(app) as tablet:                                     # no login, just the link
+        assert tablet.get("/api/screen").status_code == 403
+        assert tablet.get("/api/screen", params={"key": "nope"}).status_code == 403
+        data = tablet.get("/api/screen", params={"key": key}).json()
+        assert data["pin"] == "1234" and "up_next" in data
+        assert tablet.get("/api/qr.svg", params={"key": key}).status_code == 200
+        assert tablet.get("/screen").status_code == 200

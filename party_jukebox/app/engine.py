@@ -14,7 +14,17 @@ from .spotify import Spotify
 log = logging.getLogger("jukebox.engine")
 
 START_TIMEOUT = 25  # seconds a track may take to start before we give up on it
+PRELOAD_SECONDS = 15  # queue the next song on the speaker this long before the current one ends
 SETTLE_SECONDS = 6  # how long a track must have played before we note what the speaker says it is
+
+
+def _similar(a: str, b: str) -> bool:
+    """Loose title match: speakers may report a slightly different title (tags vs. file name etc.)."""
+    import re
+
+    wa = {w for w in re.findall(r"[a-z0-9]+", a.lower()) if len(w) > 2}
+    wb = {w for w in re.findall(r"[a-z0-9]+", b.lower()) if len(w) > 2}
+    return not wa or not wb or bool(wa & wb)
 
 
 class Engine:
@@ -32,6 +42,9 @@ class Engine:
         self._seen_playing = False
         self._playing_ident: str | None = None
         self._last_pos = 0
+        self._preloaded_id: int | None = None   # jukebox track queued on the speaker for gapless playback
+        self._moved_on = False                  # the speaker itself moved on to its next song
+        self._verify_title: str | None = None   # check the speaker really is playing this after a gapless switch
         self._task: asyncio.Task | None = None
 
     # -- helpers -----------------------------------------------------------
@@ -83,7 +96,48 @@ class Engine:
                 return
             if await self._is_finished(cur):
                 self.db.finish(cur["id"], "played")
+                moved_on, self._moved_on = self._moved_on, False
+                if moved_on and self._adopt_preloaded():
+                    return
                 await self._start_next()
+            else:
+                await self._maybe_preload(cur)
+
+    async def _maybe_preload(self, cur: dict) -> None:
+        """Near the end of a song, queue the next one on the speaker so there's no gap."""
+        player = self.player_for(cur)
+        st = self.last_status
+        if (not player.supports_preload or self.paused or self._preloaded_id is not None
+                or not self._seen_playing or st.state != "playing"):
+            return
+        duration = st.duration_ms or cur["duration_ms"]
+        if not duration or duration - st.position_ms > PRELOAD_SECONDS * 1000:
+            return
+        queue = self.db.queue()
+        if not queue or self.player_for(queue[0]) is not player:
+            return
+        nxt = queue[0]
+        try:
+            await player.preload(nxt, self.media_url(nxt))
+            self._preloaded_id = nxt["id"]
+            log.info("queued up next for gapless playback: %s - %s", nxt["artist"], nxt["title"])
+        except Exception as e:
+            self._preloaded_id = -1  # don't keep retrying; the next song will just start normally
+            log.warning("couldn't queue %s ahead of time (%s); it will start normally", nxt["title"], e)
+
+    def _adopt_preloaded(self) -> bool:
+        """The speaker has rolled into the song we queued ahead: make it the current track."""
+        preloaded, self._preloaded_id = self._preloaded_id, None
+        queue = self.db.queue()
+        if not preloaded or not queue or queue[0]["id"] != preloaded:
+            return False  # the queue changed since: start the right song normally
+        nxt = self.db.pop_next()
+        self._seen_playing = True
+        self._playing_ident, self._last_pos = None, 0
+        self._verify_title = nxt["title"]
+        self.last_error = ""
+        log.info("now playing (gapless): %s - %s", nxt["artist"], nxt["title"])
+        return True
 
     async def _is_finished(self, cur: dict) -> bool:
         try:
@@ -101,10 +155,19 @@ class Engine:
             if self._playing_ident is None:
                 if elapsed >= SETTLE_SECONDS and st.ident:
                     self._playing_ident = st.ident
+                    expected, self._verify_title = self._verify_title, None
+                    if expected and not _similar(st.ident.split("|")[0], expected):
+                        # after a gapless switch the speaker is playing something else: put ours on
+                        log.warning("speaker is playing '%s' instead of '%s'; starting it", st.ident, expected)
+                        self._seen_playing, self._playing_ident = False, None
+                        await player.play(cur, self.media_url(cur))
+                        self.db.run("UPDATE tracks SET started_at=? WHERE id=?", time.time(), cur["id"])
             elif st.ident and st.ident != self._playing_ident:
-                log.info("speaker moved on to another song; starting the next jukebox track")
+                log.info("speaker moved on to another song")
+                self._moved_on = True
                 return True
             elif st.position_ms + 5000 < self._last_pos:
+                self._moved_on = True
                 return True  # same title but restarted from the top: a new track
             self._last_pos = st.position_ms
             return False
@@ -140,6 +203,7 @@ class Engine:
                 return
             self._seen_playing = False
             self._playing_ident, self._last_pos = None, 0
+            self._preloaded_id, self._verify_title, self._moved_on = None, None, False
             try:
                 await self.player_for(nxt).play(nxt, self.media_url(nxt))
                 self.last_error = ""

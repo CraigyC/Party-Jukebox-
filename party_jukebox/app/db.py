@@ -27,6 +27,8 @@ CREATE TABLE IF NOT EXISTS tracks (
     album TEXT NOT NULL DEFAULT '',
     duration_ms INTEGER NOT NULL DEFAULT 0,
     art_url TEXT NOT NULL DEFAULT '',
+    art_large TEXT NOT NULL DEFAULT '',
+    replay INTEGER NOT NULL DEFAULT 0,  -- 1 if this song had already been played when it was added
     added_by INTEGER REFERENCES users(id),
     importance REAL NOT NULL DEFAULT 1.0,
     position INTEGER,                -- order in the upcoming queue (only while queued)
@@ -68,6 +70,10 @@ class DB:
         for col, decl in (("mtime", "REAL NOT NULL DEFAULT 0"), ("size", "INTEGER NOT NULL DEFAULT 0")):
             if col not in cols:
                 self.conn.execute(f"ALTER TABLE library ADD COLUMN {col} {decl}")
+        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(tracks)")}
+        for col, decl in (("art_large", "TEXT NOT NULL DEFAULT ''"), ("replay", "INTEGER NOT NULL DEFAULT 0")):
+            if col not in cols:
+                self.conn.execute(f"ALTER TABLE tracks ADD COLUMN {col} {decl}")
 
     # -- helpers ---------------------------------------------------------
     def all(self, sql: str, *args: Any) -> list[dict]:
@@ -135,6 +141,25 @@ class DB:
         return bool(self.one(
             "SELECT 1 FROM tracks WHERE source=? AND source_id=? AND status IN ('queued','playing')", source, source_id
         ))
+
+    def played_info(self, source: str, source_ids: list[str]) -> dict[str, dict]:
+        """For search results: when each song last played, and whether it's queued right now."""
+        if not source_ids:
+            return {}
+        marks = ",".join("?" * len(source_ids))
+        out: dict[str, dict] = {}
+        for r in self.all(
+            f"SELECT source_id, MAX(CASE WHEN status='played' THEN finished_at END) AS played_at,"
+            f" MAX(status IN ('queued','playing')) AS queued FROM tracks"
+            f" WHERE source=? AND source_id IN ({marks}) GROUP BY source_id", source, *source_ids,
+        ):
+            out[r["source_id"]] = {"played_at": r["played_at"], "queued": bool(r["queued"])}
+        return out
+
+    def last_played_at(self, source: str, source_id: str) -> float | None:
+        row = self.one("SELECT MAX(finished_at) AS t FROM tracks WHERE source=? AND source_id=? AND status='played'",
+                       source, source_id)
+        return row["t"] if row else None
 
     def play_next_count(self) -> int:
         return self.one("SELECT COUNT(*) AS n FROM tracks WHERE status='queued' AND play_next=1")["n"]

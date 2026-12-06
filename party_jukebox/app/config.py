@@ -99,6 +99,10 @@ class Settings:
     importance_decay: float = 1.0
     # chance a user's k-th "play next" request is honoured = 1 / (1 + PLAY_NEXT_DECAY * (k - 1))
     play_next_decay: float = 1.0
+    # songs that have already played can be added again, with importance (and play-next odds) x this
+    replay_importance: float = 0.1
+    # look up album art online for local files that have none of their own
+    fetch_online_art: bool = True
 
     # --- playback for local files: wiim | homeassistant | dummy ---
     player: str = "dummy"
@@ -133,6 +137,8 @@ def load_settings() -> Settings:
         public_base_url=_env("PUBLIC_BASE_URL", "http://127.0.0.1:8000").rstrip("/"),
         importance_decay=_float("IMPORTANCE_DECAY", 1.0),
         play_next_decay=_float("PLAY_NEXT_DECAY", 1.0),
+        replay_importance=_float("REPLAY_IMPORTANCE", 0.1),
+        fetch_online_art=_env("FETCH_ONLINE_ART", "true").lower() not in ("0", "false", "no", "off"),
         player=_env("PLAYER", "dummy").lower(),
         wiim_host=_env("WIIM_HOST"),
         ha_url=_env("HA_URL").rstrip("/"),

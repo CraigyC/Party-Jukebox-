@@ -49,3 +49,13 @@ configuration:
   play_next_decay:
     name: Play-next decay
     description: How quickly a guest's "play next" odds drop with each request. 0 turns this off.
+  replay_importance:
+    name: Replay importance
+    description: >-
+      Songs that have already played can be added again, but count for this much (0.1 = a tenth of
+      normal), so they land near the back of the queue and rarely win "play next". 0 = always last.
+  fetch_online_art:
+    name: Fetch album art online
+    description: >-
+      For local files with no cover image of their own, look the album up on Spotify (if connected)
+      or the iTunes search service. Only artist and album names are sent.
