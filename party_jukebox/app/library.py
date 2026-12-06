@@ -153,16 +153,21 @@ def scan(db: DB, music_dir: str) -> int:
     return progress["tracks"]
 
 
-def search(db: DB, query: str, limit: int = 30) -> list[dict]:
+SEARCH_FIELDS = {"all": ("title", "artist", "album"), "title": ("title",), "artist": ("artist",), "album": ("album",)}
+
+
+def search(db: DB, query: str, limit: int = 30, field: str = "all") -> list[dict]:
+    """Every word must match; field narrows which of title/artist/album they're matched against."""
+    columns = SEARCH_FIELDS.get(field, SEARCH_FIELDS["all"])
     terms = [t for t in query.split() if t]
     if not terms:
         return db.all("SELECT * FROM library ORDER BY artist, album, title LIMIT ?", limit)
-    where = " AND ".join("(title LIKE ? OR artist LIKE ? OR album LIKE ?)" for _ in terms)
+    where = " AND ".join("(" + " OR ".join(f"{c} LIKE ?" for c in columns) + ")" for _ in terms)
     args: list = []
     for t in terms:
-        like = f"%{t}%"
-        args += [like, like, like]
-    return db.all(f"SELECT * FROM library WHERE {where} ORDER BY artist, album, title LIMIT ?", *args, limit)
+        args += [f"%{t}%"] * len(columns)
+    order = "album, path" if field == "album" else "artist, album, title"
+    return db.all(f"SELECT * FROM library WHERE {where} ORDER BY {order} LIMIT ?", *args, limit)
 
 
 def resolve_path(db: DB, music_dir: str, track_id: str) -> Path | None:

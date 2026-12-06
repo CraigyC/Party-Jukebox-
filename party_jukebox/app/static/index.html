@@ -5,29 +5,33 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#14111f">
 <title>Party Jukebox</title>
+<link rel="stylesheet" href="/themes.css">
+<script>try { document.documentElement.dataset.theme = localStorage.getItem("jb-theme") || "neon"; } catch {}</script>
 <style>
   :root {
     --bg: #14111f; --panel: #1f1a30; --panel2: #2a2340; --text: #f3f0ff; --muted: #a39cc0;
     --accent: #ff4fa3; --accent2: #7c5cff; --ok: #3ddc97; --warn: #ffb547; --bad: #ff5c6c;
-    --radius: 14px;
+    --radius: 14px; --round: 10px; --line: #3a3256; --on-accent: #fff; --nextbg: #3a2350;
+    --badge-played: #3a3256; --badge-played-text: #cbbfff;
+    --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; --head-font: var(--font);
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; background: var(--bg); color: var(--text);
-    font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    font: 16px/1.4 var(--font); }
   body { padding: 0 16px 80px; max-width: 760px; margin: 0 auto; }
   button, input, select { font: inherit; color: inherit; }
   a { color: inherit; text-decoration: none; }
-  button { cursor: pointer; border: 0; border-radius: 10px; padding: 8px 12px; background: var(--panel2); }
+  button { cursor: pointer; border: 0; border-radius: var(--round); padding: 8px 12px; background: var(--panel2); }
   button:hover { filter: brightness(1.15); }
   button:disabled { opacity: .5; cursor: default; }
-  button.primary { background: linear-gradient(135deg, var(--accent), var(--accent2)); font-weight: 600; }
+  button.primary { background: linear-gradient(135deg, var(--accent), var(--accent2)); color: var(--on-accent); font-weight: 600; }
   button.ghost { background: transparent; color: var(--muted); }
   button.icon { padding: 6px 9px; min-width: 34px; }
   input[type=text], input[type=password], input[type=search] {
-    width: 100%; padding: 12px 14px; border-radius: 12px; border: 1px solid #3a3256; background: var(--panel);
+    width: 100%; padding: 12px 14px; border-radius: var(--round); border: 1px solid var(--line); background: var(--panel);
   }
   input:focus { outline: 2px solid var(--accent2); border-color: transparent; }
-  h1 { font-size: 1.4rem; margin: 0; }
+  h1 { font-size: 1.4rem; margin: 0; font-family: var(--head-font); min-width: 0; overflow-wrap: anywhere; }
   h2 { font-size: 1rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 28px 0 10px; }
   .hidden { display: none !important; }
   .muted { color: var(--muted); }
@@ -61,15 +65,27 @@
 
   /* search */
   .tabs { display: flex; gap: 6px; margin-bottom: 10px; }
-  .tabs button { flex: 1; }
+  .tabs button { flex: 1; padding: 8px 6px; }
   .tabs button.on { background: var(--accent2); }
+  .chips { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; align-items: center; }
+  .chips button { padding: 4px 12px; border-radius: 99px; font-size: .85rem; background: var(--panel); border: 1px solid var(--line); }
+  .chips button.on { background: var(--accent2); border-color: transparent; }
+  .tag { display: inline-block; font-size: .68rem; padding: 0 6px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); margin-right: 4px; vertical-align: 1px; }
+  .tag.spotify { color: #1ed760; border-color: #1ed76066; }
+  .pl-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 10px 0 4px; }
+  .pl-head b { flex: 1; min-width: 140px; }
+  .swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; margin-top: 8px; }
+  .swatches button { display: grid; gap: 6px; padding: 8px; text-align: left; border: 2px solid transparent; }
+  .swatches button.on { border-color: var(--accent); }
+  .swatches i { display: block; height: 28px; border-radius: 6px; }
   .searchrow { display: flex; gap: 8px; }
+  .searchrow button { white-space: nowrap; flex: none; }
 
   /* lists */
   ul.list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
   ul.list li { min-width: 0; display: flex; gap: 10px; align-items: center; background: var(--panel); border-radius: 12px; padding: 8px 10px; }
   ul.list li.mine { box-shadow: inset 3px 0 0 var(--accent); }
-  ul.list li.next { background: linear-gradient(90deg, #3a2350, var(--panel)); }
+  ul.list li.next { background: linear-gradient(90deg, var(--nextbg), var(--panel)); }
   .idx { width: 22px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
   .meta { flex: 1; min-width: 0; }
   .meta .t { font-weight: 600; overflow: hidden; overflow-wrap: anywhere;
@@ -78,7 +94,7 @@
   .acts { display: flex; gap: 4px; flex: none; }
   .badge { display: inline-block; font-size: .7rem; padding: 1px 7px; border-radius: 99px; background: var(--panel2); color: var(--muted); margin-left: 4px; vertical-align: middle; }
   .badge:empty { display: none; }
-  .badge.played { background: #3a3256; color: #cbbfff; }
+  .badge.played { background: var(--badge-played); color: var(--badge-played-text); }
   ul.list li.played .t, ul.list li.played .art { opacity: .7; }
   .invite { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
   .invite img.qr { width: 132px; height: 132px; background: #fff; border-radius: 10px; padding: 4px; flex: none; }
@@ -116,7 +132,7 @@
 
 <!-- ============ LOGIN ============ -->
 <section id="login" class="hidden">
-  <h1 class="logo">Party Jukebox</h1>
+  <h1 class="brand"><span class="logo pname">Party Jukebox</span></h1>
   <p class="muted" style="text-align:center;margin:0">Pick a name and add some tunes.</p>
   <input id="l-name" type="text" placeholder="Your name" maxlength="30" autocomplete="nickname" autocapitalize="words" enterkeyhint="next">
   <input id="l-pin" type="text" placeholder="Party PIN" autocomplete="off" autocapitalize="off" class="hidden" enterkeyhint="go">
@@ -130,8 +146,8 @@
 <!-- ============ APP ============ -->
 <main id="app" class="hidden">
   <header>
-    <h1 class="logo">Party Jukebox</h1>
-    <div class="row"><span id="who" class="muted small"></span><button class="ghost small" id="logout">Log out</button></div>
+    <h1 class="brand"><span class="logo pname">Party Jukebox</span></h1>
+    <div class="row" style="flex:none"><span id="who" class="muted small"></span><button class="ghost small" id="logout">Log out</button></div>
   </header>
 
   <h2>Now playing</h2>
@@ -162,13 +178,24 @@
 
   <h2>Add a track</h2>
   <div class="tabs" id="tabs">
-    <button data-src="spotify" class="on">Spotify</button>
-    <button data-src="local">Local library</button>
+    <button data-src="all" class="on">All</button>
+    <button data-src="spotify">Spotify</button>
+    <button data-src="local">Local</button>
+    <button data-src="playlists" class="admin-only hidden" title="Your Spotify playlists">Playlists</button>
   </div>
-  <form class="searchrow" id="search-form">
-    <input type="search" id="q" placeholder="Search songs, artists, albums…" autocomplete="off">
-    <button class="primary">Search</button>
-  </form>
+  <div id="search-box">
+    <form class="searchrow" id="search-form">
+      <input type="search" id="q" placeholder="Search songs, artists, albums…" autocomplete="off">
+      <button class="primary">Search</button>
+    </form>
+    <div class="chips" id="chips">
+      <span class="muted small">Match:</span>
+      <button type="button" data-field="all" class="on">Everything</button>
+      <button type="button" data-field="title">Song</button>
+      <button type="button" data-field="artist">Artist</button>
+      <button type="button" data-field="album">Album</button>
+    </div>
+  </div>
   <p id="search-note" class="help hidden"></p>
   <ul class="list" id="results" style="margin-top:10px"></ul>
 
@@ -183,6 +210,20 @@
   <section class="admin-only hidden">
     <h2>Host controls</h2>
     <div class="card" style="display:grid;gap:14px">
+      <div>
+        <b>Name &amp; theme</b>
+        <form class="searchrow" id="look-form" style="margin-top:8px">
+          <input type="text" id="look-name" maxlength="40" placeholder="Party Jukebox">
+          <button>Save name</button>
+        </form>
+        <div class="swatches" id="themes">
+          <button data-theme="neon"><i style="background:linear-gradient(135deg,#ff4fa3,#7c5cff)"></i>Neon night</button>
+          <button data-theme="cyberpunk"><i style="background:repeating-linear-gradient(-45deg,#f3e600 0 8px,#0a0c0e 8px 16px);box-shadow:inset 0 -6px #00e1ff"></i>Cyberpunk</button>
+          <button data-theme="hawaiian"><i style="background:linear-gradient(135deg,#ff6f59,#ffc94a 60%,#1a7f80)"></i>Hawaiian</button>
+          <button data-theme="christmas"><i style="background:linear-gradient(135deg,#e0333c,#e0333c 45%,#1f5a3a 45%,#1f5a3a 70%,#f2c14e 70%)"></i>Christmas</button>
+        </div>
+        <p class="help" style="margin:6px 0 0">Changes everyone's page and the now-playing screen.</p>
+      </div>
       <div>
         <b>Spotify</b> <span id="sp-status" class="badge"></span>
         <div class="row" style="margin-top:8px">
@@ -236,7 +277,7 @@
 
 <script>
 const $ = (s) => document.querySelector(s);
-const state = { me: null, src: "spotify", data: null, tick: null, lastFetch: 0 };
+const state = { me: null, src: "all", field: "all", data: null, tick: null, lastFetch: 0, look: "" };
 
 async function api(path, opts = {}) {
   let res;
@@ -277,6 +318,21 @@ const ago = (ts) => {
   return m < 1 ? "just now" : m < 60 ? `${m} min ago` : `${Math.floor(m / 60)} h ${m % 60} min ago`;
 };
 
+/* ---------------- name & theme ---------------- */
+function applyLook(d, fetchedAt = Infinity) {
+  if (!d || !d.name) return;
+  if (fetchedAt < (state.lookChanged || 0)) return;  // fetched before the host's latest change: stale
+  const key = `${d.name}|${d.theme}`;
+  if (state.look === key) return;
+  state.look = key;
+  document.querySelectorAll(".pname").forEach((el) => (el.textContent = d.name));
+  document.title = d.name;
+  document.documentElement.dataset.theme = d.theme;
+  try { localStorage.setItem("jb-theme", d.theme); } catch {}
+  document.querySelectorAll("#themes button").forEach((b) => b.classList.toggle("on", b.dataset.theme === d.theme));
+  if (document.activeElement !== $("#look-name")) $("#look-name").value = d.name;
+}
+
 /* ---------------- login ---------------- */
 function showLogin(err) {
   $("#app").classList.add("hidden"); $("#login").classList.remove("hidden");
@@ -284,6 +340,7 @@ function showLogin(err) {
   // never wipe what someone has typed; only pre-fill an empty box
   if (!$("#l-name").value) { try { $("#l-name").value = localStorage.getItem("jb-name") || ""; } catch {} }
   api("/api/info").then((info) => {
+    applyLook(info);
     $("#l-pin").classList.toggle("hidden", !info.pin_required);
     $("#l-pin").inputMode = info.pin_numeric ? "numeric" : "text";
   }).catch(() => {});
@@ -321,7 +378,9 @@ function start(me) {
 
 async function refresh() {
   try {
+    const started = Date.now();
     const d = await api("/api/state");
+    state.fetchStarted = started;
     state.data = d; state.lastFetch = Date.now(); state.me = d.me;
     render(d);
   } catch (e) {
@@ -340,6 +399,7 @@ function animateProgress() {
 
 function render(d) {
   const me = d.me;
+  applyLook(d, state.fetchStarted);
   $("#who").textContent = me.name + (me.is_admin ? " (host)" : "");
   $("#s-added").textContent = me.tracks_added;
   $("#s-imp").textContent = pct(me.next_track_importance);
@@ -361,10 +421,17 @@ function render(d) {
 
   // sources
   const note = $("#search-note");
-  if (state.src === "spotify" && !d.sources.spotify) {
+  if (state.src === "playlists") {
+    note.classList.toggle("hidden", d.playlists_ok);
+    note.textContent = !d.sources.spotify ? "Connect Spotify (below) to see your playlists."
+      : "To see playlists, Spotify needs one more permission: in Host controls press Disconnect, then Connect Spotify again.";
+  } else if (state.src === "all" && !d.sources.spotify && d.sources.local) {
+    note.textContent = "Spotify isn't connected, so this only searches the local library.";
+    note.classList.remove("hidden");
+  } else if (state.src === "spotify" && !d.sources.spotify) {
     note.textContent = d.spotify_configured ? "Spotify isn't connected yet - ask the host." : "Spotify isn't set up on this jukebox. Try the local library.";
     note.classList.remove("hidden");
-  } else if (state.src === "local" && d.library.scanning) {
+  } else if (state.src !== "spotify" && d.library.scanning) {
     note.textContent = `Scanning the music library… ${d.library.tracks} tracks found so far. Search again in a moment for more.`;
     note.classList.remove("hidden");
   } else if (state.src === "local" && !d.sources.local) {
@@ -426,35 +493,101 @@ $("#tabs").onclick = (e) => {
   const b = e.target.closest("button"); if (!b) return;
   state.src = b.dataset.src;
   document.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("on", x === b));
+  $("#search-box").classList.toggle("hidden", state.src === "playlists");
   $("#results").innerHTML = "";
   if (state.data) render(state.data);
-  if (state.src === "local" || $("#q").value.trim()) doSearch();
+  if (state.src === "playlists") loadPlaylists();
+  else if (state.src !== "spotify" || $("#q").value.trim()) doSearch();
+};
+$("#chips").onclick = (e) => {
+  const b = e.target.closest("button[data-field]"); if (!b) return;
+  state.field = b.dataset.field;
+  document.querySelectorAll("#chips button").forEach((x) => x.classList.toggle("on", x === b));
+  $("#q").placeholder = { all: "Search songs, artists, albums…", title: "Song name…", artist: "Artist…", album: "Album…" }[state.field];
+  if ($("#q").value.trim()) doSearch();
 };
 $("#search-form").onsubmit = (e) => { e.preventDefault(); doSearch(); };
 
+function renderResults(rows, { showSource = false, head = "" } = {}) {
+  state.results = rows;
+  const base = state.me ? state.me.next_request_chance : 1;
+  const replayFactor = (state.data && state.data.replay_importance) || 0.1;
+  const tag = (t) => !showSource ? "" : t.source === "local" ? '<span class="tag">💿 Local</span>' : '<span class="tag spotify">Spotify</span>';
+  $("#results").innerHTML = head + (rows.map((t, i) => {
+    const played = !!t.played_at;
+    const chance = pct(base * (played ? replayFactor : 1));
+    const acts = t.queued ? '<span class="badge">in queue</span>'
+      : `<button class="icon" title="Add and ask to play next (${chance} chance)" data-add="${i}" data-next="1">⏫</button>
+         <button class="${played ? "" : "primary "}icon" title="${played ? "Already played - you can add it again, but it goes near the back" : "Add to queue"}" data-add="${i}">＋</button>`;
+    return `<li class="${played ? "played" : ""}">${art(t, "sm")}
+      <div class="meta"><div class="t">${esc(t.title)}${played ? `<span class="badge played">played ${ago(t.played_at)}</span>` : ""}</div>
+      <div class="a">${tag(t)}${join(esc(t.artist), esc(t.album), t.duration_ms ? fmt(t.duration_ms) : "")}</div></div>
+      <div class="acts">${acts}</div></li>`;
+  }).join("") || '<p class="muted small">No results.</p>');
+}
+
 async function doSearch() {
+  if (state.src === "playlists") return;
   const q = $("#q").value.trim();
   $("#results").innerHTML = '<p class="muted small">Searching…</p>';
+  const asked = `${state.src}|${state.field}|${q}`;
+  state.asked = asked;
   try {
-    const rows = await api(`/api/search?source=${state.src}&q=${encodeURIComponent(q)}`);
-    state.results = rows;
-    const base = state.me ? state.me.next_request_chance : 1;
-    const replayFactor = (state.data && state.data.replay_importance) || 0.1;
-    $("#results").innerHTML = rows.map((t, i) => {
-      const played = !!t.played_at;
-      const chance = pct(base * (played ? replayFactor : 1));
-      const acts = t.queued ? '<span class="badge">in queue</span>'
-        : `<button class="icon" title="Add and ask to play next (${chance} chance)" data-add="${i}" data-next="1">⏫</button>
-           <button class="${played ? "" : "primary "}icon" title="${played ? "Already played - you can add it again, but it goes near the back" : "Add to queue"}" data-add="${i}">＋</button>`;
-      return `<li class="${played ? "played" : ""}">${art(t, "sm")}
-        <div class="meta"><div class="t">${esc(t.title)}${played ? `<span class="badge played">played ${ago(t.played_at)}</span>` : ""}</div>
-        <div class="a">${join(esc(t.artist), esc(t.album), t.duration_ms ? fmt(t.duration_ms) : "")}</div></div>
-        <div class="acts">${acts}</div></li>`;
-    }).join("") || '<p class="muted small">No results.</p>';
+    const rows = await api(`/api/search?source=${state.src}&field=${state.field}&q=${encodeURIComponent(q)}`);
+    if (state.asked !== asked) return;  // a newer search has started
+    renderResults(rows, { showSource: state.src === "all" });
   } catch (e) { $("#results").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }
 
+/* ---------------- Spotify playlists (host) ---------------- */
+async function loadPlaylists() {
+  if (state.data && !state.data.playlists_ok) return;  // the note above explains what to do
+  $("#results").innerHTML = '<p class="muted small">Loading your playlists…</p>';
+  try {
+    const lists = await api("/api/spotify/playlists");
+    if (state.src !== "playlists") return;
+    state.playlists = lists;
+    $("#results").innerHTML = lists.map((p, i) => `<li>${art(p, "sm")}
+      <div class="meta"><div class="t">${esc(p.name)}</div><div class="a">${join(`${p.tracks} songs`, esc(p.owner))}</div></div>
+      <div class="acts"><button data-pl-view="${i}">Songs</button><button class="primary" data-pl-add="${i}">Add all</button></div></li>`).join("")
+      || '<p class="muted small">No playlists on this Spotify account.</p>';
+  } catch (e) { $("#results").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+}
+
+async function viewPlaylist(p) {
+  $("#results").innerHTML = '<p class="muted small">Loading songs…</p>';
+  try {
+    const rows = await api(`/api/spotify/playlists/${encodeURIComponent(p.id)}`);
+    if (state.src !== "playlists") return;
+    const fresh = rows.filter((t) => !t.queued).length;
+    renderResults(rows, { head: `<div class="pl-head"><button data-pl-back>← Playlists</button><b>${esc(p.name)}</b>
+      <button class="primary" data-pl-add-open ${fresh ? "" : "disabled"}>Add all ${fresh}</button></div>` });
+    state.openPlaylist = p;
+  } catch (e) { $("#results").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+}
+
+async function addPlaylist(p, b) {
+  if (!confirm(`Add the songs from "${p.name}"?\n\nEach one is shuffled into the queue on its own, under the normal rules. `
+    + "They count as tracks you've added, so the more you add the lower they rank (you can reset your count in the Guests list).")) return;
+  b.disabled = true; b.textContent = "Adding…";
+  try {
+    const r = await api(`/api/spotify/playlists/${encodeURIComponent(p.id)}/add`, { method: "POST" });
+    const extra = [r.skipped && `${r.skipped} already queued`, r.replays && `${r.replays} already played`].filter(Boolean).join(", ");
+    toast(`Added ${r.added} songs from "${p.name}"${extra ? ` (${extra})` : ""}`, "good");
+    b.textContent = "Added ✓";
+    refresh(); loadUsers();
+  } catch (e) { toast(e.message, "bad"); b.disabled = false; b.textContent = "Add all"; }
+}
+
 $("#results").onclick = async (e) => {
+  const pl = e.target.closest("button[data-pl-view], button[data-pl-add], button[data-pl-back], button[data-pl-add-open]");
+  if (pl) {
+    if (pl.dataset.plView != null) viewPlaylist(state.playlists[+pl.dataset.plView]);
+    else if (pl.dataset.plAdd != null) addPlaylist(state.playlists[+pl.dataset.plAdd], pl);
+    else if (pl.dataset.plAddOpen != null) addPlaylist(state.openPlaylist, pl).then(() => state.src === "playlists" && viewPlaylist(state.openPlaylist));
+    else loadPlaylists();
+    return;
+  }
   const b = e.target.closest("button[data-add]"); if (!b) return;
   await addTrack(state.results[+b.dataset.add], b, !!b.dataset.next);
 };
@@ -512,6 +645,18 @@ $("#rescan").onclick = async () => {
   catch (e) { toast(e.message, "bad"); }
 };
 $("#clear").onclick = async () => { if (!confirm("Remove every track from the queue?")) return; await api("/api/queue/clear", { method: "POST" }); refresh(); };
+$("#look-form").onsubmit = async (e) => {
+  e.preventDefault();
+  state.lookChanged = Date.now();
+  try { applyLook(await api("/api/admin/appearance", { method: "POST", body: { name: $("#look-name").value } })); toast("Name saved", "good"); }
+  catch (err) { toast(err.message, "bad"); }
+};
+$("#themes").onclick = async (e) => {
+  const b = e.target.closest("button[data-theme]"); if (!b) return;
+  state.lookChanged = Date.now();
+  try { applyLook(await api("/api/admin/appearance", { method: "POST", body: { theme: b.dataset.theme } })); }
+  catch (err) { toast(err.message, "bad"); }
+};
 $("#screen-copy").onclick = async () => {
   const url = state.data && state.data.screen_url;
   try { await navigator.clipboard.writeText(url); toast("Screen link copied", "good"); }

@@ -814,3 +814,127 @@ def test_qr_code_and_screen_access(setup):
         assert data["pin"] == "1234" and "up_next" in data
         assert tablet.get("/api/qr.svg", params={"key": key}).status_code == 200
         assert tablet.get("/screen").status_code == 200
+
+
+# ---------------------------------------------------------------- 1.5: search filters, playlists, name & theme
+def test_search_filters_by_field_and_all_sources(setup):
+    app, admin, alice, bob = setup
+    db = app.state.db
+    db.run("UPDATE library SET album='Blue Album' WHERE title='Song 1'")
+    by_artist = alice.get("/api/search", params={"source": "local", "field": "artist", "q": "Artist 1"}).json()
+    assert by_artist and all(r["artist"] == "Artist 1" for r in by_artist)
+    # "Song" matches titles, but no artist is called that
+    assert alice.get("/api/search", params={"source": "local", "field": "artist", "q": "Song"}).json() == []
+    album = alice.get("/api/search", params={"source": "local", "field": "album", "q": "blue"}).json()
+    assert [r["title"] for r in album] == ["Song 1"]
+    # "all" works without Spotify: local results only, each marked with its source
+    both = alice.get("/api/search", params={"q": "Song 2", "field": "title"}).json()
+    assert [(r["source"], r["title"]) for r in both] == [("local", "Song 2")]
+    assert "played_at" in both[0] and both[0]["queued"] is False
+
+
+def test_spotify_field_query():
+    from app.spotify import Spotify
+
+    assert Spotify.field_query("daft punk", "artist") == 'artist:"daft punk"'
+    assert Spotify.field_query('get "lucky"', "title") == 'track:"get lucky"'
+    assert Spotify.field_query("anything", "all") == "anything"
+
+
+def test_spotify_combined_search_interleaves(setup, monkeypatch):
+    app, admin, alice, bob = setup
+    sp = app.state.spotify
+
+    async def fake_search(q, field="all"):
+        return [{"source": "spotify", "source_id": f"sp{i}", "title": f"Song {i} (Spotify)", "artist": "X",
+                 "album": "", "duration_ms": 1000, "art_url": "", "art_large": ""} for i in range(3)]
+
+    monkeypatch.setattr(type(sp), "connected", property(lambda self: True))
+    monkeypatch.setattr(sp, "search", fake_search)
+    rows = alice.get("/api/search", params={"q": "Song"}).json()
+    assert [r["source"] for r in rows[:6]] == ["local", "spotify"] * 3
+    assert len(rows) == 3 + 8
+
+
+def test_name_and_theme(setup):
+    app, admin, alice, bob = setup
+    assert alice.post("/api/admin/appearance", json={"theme": "christmas"}).status_code == 403
+    assert admin.post("/api/admin/appearance", json={"theme": "disco"}).status_code == 400
+    r = admin.post("/api/admin/appearance", json={"name": "  Craig's   Xmas Bash ", "theme": "christmas"}).json()
+    assert r == {"name": "Craig's Xmas Bash", "theme": "christmas"}
+    with TestClient(app) as anon:
+        info = anon.get("/api/info").json()
+        assert info["name"] == "Craig's Xmas Bash" and info["theme"] == "christmas"
+        assert anon.get("/").headers["cache-control"] == "no-cache"
+        assert "data-theme" in anon.get("/themes.css").text
+    assert alice.get("/api/state").json()["theme"] == "christmas"
+    key = admin.get("/api/state").json()["screen_url"].split("key=")[1]
+    assert alice.get("/api/screen", params={"key": key}).json()["name"] == "Craig's Xmas Bash"
+    admin.post("/api/admin/appearance", json={"name": ""})  # empty name: back to the default
+    assert alice.get("/api/state").json()["name"] == "Party Jukebox"
+
+
+def test_add_whole_playlist_uses_normal_rules(setup, monkeypatch):
+    app, admin, alice, bob = setup
+    sp = app.state.spotify
+    tracks = [{"source": "spotify", "source_id": f"t{i}", "title": f"Track {i}", "artist": "A", "album": "B",
+               "duration_ms": 1000, "art_url": "", "art_large": ""} for i in range(6)]
+    tracks.append(dict(tracks[0]))  # duplicates in a playlist are only added once
+
+    async def fake_tracks(pid, limit=500):
+        assert pid == "pl1"
+        return [dict(t) for t in tracks]
+
+    monkeypatch.setattr(sp, "playlist_tracks", fake_tracks)
+    alice_tid = alice.post("/api/queue", json={"source": "local", "source_id": local_ids(alice)[0]}).json()["id"]
+    assert alice.post("/api/spotify/playlists/pl1/add").status_code == 403  # host only
+    r = admin.post("/api/spotify/playlists/pl1/add").json()
+    assert r == {"added": 6, "skipped": 1, "replays": 0}
+    q = admin.get("/api/state").json()["queue"]
+    host = sorted(t["importance"] for t in q if t["added_by_name"] == "Host")
+    assert host == pytest.approx(sorted(fairness.importance(n) for n in range(6)))  # each one counts
+    assert any(t["id"] == alice_tid for t in q)
+    # adding it again skips everything already queued
+    assert admin.post("/api/spotify/playlists/pl1/add").json()["added"] == 0
+    listed = admin.get("/api/spotify/playlists/pl1").json()
+    assert all(t["queued"] for t in listed)
+
+
+def test_spotify_playlist_parsing(tmp_path):
+    import asyncio as aio
+
+    import httpx
+
+    from app.db import DB
+    from app.spotify import Spotify
+
+    seen = []
+
+    def handler(req: httpx.Request):
+        seen.append(req.url.path)
+        if req.url.path == "/v1/me/playlists":
+            return httpx.Response(200, json={"items": [
+                {"id": "p1", "name": "Party", "owner": {"display_name": "Craig"}, "items": {"total": 3},
+                 "images": [{"url": "big"}, {"url": "mid"}, {"url": "small"}]}], "next": None})
+        if req.url.path.endswith("/items"):
+            return httpx.Response(404, json={})  # older API: only /tracks exists
+        track = lambda i: {"id": f"t{i}", "name": f"T{i}", "type": "track", "artists": [{"name": "A"}],  # noqa: E731
+                           "album": {"name": "B", "images": []}, "duration_ms": 1}
+        return httpx.Response(200, json={"items": [
+            {"track": track(1)}, {"track": {**track(2), "is_local": True}}, {"track": {"type": "episode", "id": "e"}},
+            {"track": None}, {"item": track(3)}], "next": None})
+
+    s = Settings(admin_password="pw", spotify_client_id="a" * 32, spotify_client_secret="b" * 32)
+    db = DB(str(tmp_path / "j.db"))
+    sp = Spotify(s, db)
+    sp.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    sp._access_token, sp._expires_at = "tok", float("inf")
+    lists = aio.run(sp.playlists())
+    assert lists == [{"id": "p1", "name": "Party", "owner": "Craig", "tracks": 3, "art_url": "mid"}]
+    assert [t["source_id"] for t in aio.run(sp.playlist_tracks("p1"))] == ["t1", "t3"]
+    assert "/v1/playlists/p1/tracks" in seen
+    # connections made before playlists were supported need reconnecting
+    db.set_kv("spotify_scope", "user-read-playback-state user-modify-playback-state")
+    assert sp.can_read_playlists is False
+    db.set_kv("spotify_scope", "user-read-playback-state playlist-read-private")
+    assert sp.can_read_playlists is True

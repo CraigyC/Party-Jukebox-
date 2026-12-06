@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import logging
+import random
 import secrets
 import time
 from contextlib import asynccontextmanager
@@ -25,6 +26,9 @@ from .spotify import Spotify, SpotifyError
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("jukebox")
 STATIC = Path(__file__).parent / "static"
+THEMES = ("neon", "cyberpunk", "hawaiian", "christmas")
+DEFAULT_NAME = "Party Jukebox"
+NO_CACHE = {"Cache-Control": "no-cache"}  # always pick up a new version after an update
 
 
 # ---- request bodies ----
@@ -54,6 +58,11 @@ class DeviceIn(BaseModel):
 
 class SpotifyPasteIn(BaseModel):
     url: str = Field(max_length=4000)
+
+
+class AppearanceIn(BaseModel):
+    name: str | None = Field(None, max_length=40)
+    theme: str | None = None
 
 
 class UserPatch(BaseModel):
@@ -133,6 +142,10 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
         u = db.user(uid) if uid else None
         return bool(u and u["is_admin"] and not u["banned"])
 
+    def appearance() -> dict:
+        theme = db.get_kv("theme") or "neon"
+        return {"name": db.get_kv("party_name") or DEFAULT_NAME, "theme": theme if theme in THEMES else "neon"}
+
     def user_stats(user: dict) -> dict:
         return {
             "id": user["id"],
@@ -148,14 +161,19 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
     # -- pages -------------------------------------------------------------
     @app.get("/", response_class=HTMLResponse)
     def index():
-        return FileResponse(STATIC / "index.html")
+        return FileResponse(STATIC / "index.html", headers=NO_CACHE)
+
+    @app.get("/themes.css")
+    def themes_css():
+        return FileResponse(STATIC / "themes.css", media_type="text/css", headers=NO_CACHE)
 
     # -- login -------------------------------------------------------------
 
     @app.get("/api/info")
     def info():
         """What the login page needs to know before anyone is logged in."""
-        return {"pin_required": bool(s.party_pin), "pin_numeric": s.party_pin.isdigit(), "version": __version__}
+        return {"pin_required": bool(s.party_pin), "pin_numeric": s.party_pin.isdigit(), "version": __version__,
+                **appearance()}
 
     @app.post("/api/login")
     def login(body: LoginIn, request: Request):
@@ -220,26 +238,49 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
             "screen_url": f"{base_url(request)}/screen?key={screen_key}" if user["is_admin"] else "",
             "guest_url": base_url(request),
             "replay_importance": s.replay_importance,
+            "playlists_ok": spotify.connected and spotify.can_read_playlists if user["is_admin"] else False,
+            **appearance(),
         }
 
     # -- search ------------------------------------------------------------
+    def mark_played(rows: list[dict]) -> list[dict]:
+        """Add played_at / queued to each result, so guests can see what's already been on."""
+        for source in ("spotify", "local"):
+            marks = db.played_info(source, [r["source_id"] for r in rows if r["source"] == source])
+            for r in rows:
+                if r["source"] == source:
+                    r.update(marks.get(r["source_id"], {"played_at": None, "queued": False}))
+        return rows
+
+    def local_rows(q: str, field: str, limit: int = 30) -> list[dict]:
+        return [{"source": "local", "source_id": r["id"], "title": r["title"], "artist": r["artist"],
+                 "album": r["album"], "duration_ms": r["duration_ms"], "art_url": f"/art/local/{r['id']}"}
+                for r in library.search(db, q, limit=limit, field=field)]
+
     @app.get("/api/search")
-    async def search(q: str = "", source: str = "spotify", user: dict = Depends(current_user)):
+    async def search(q: str = "", source: str = "all", field: str = "all", user: dict = Depends(current_user)):
+        if field not in library.SEARCH_FIELDS:
+            field = "all"
         if source == "local":
-            rows = [{"source": "local", "source_id": r["id"], "title": r["title"], "artist": r["artist"],
-                     "album": r["album"], "duration_ms": r["duration_ms"], "art_url": f"/art/local/{r['id']}"}
-                    for r in library.search(db, q)]
-        elif not q.strip():
-            return []
-        else:
+            return mark_played(local_rows(q, field))
+        if source == "spotify":
+            if not q.strip():
+                return []
             try:
-                rows = await spotify.search(q)
+                return mark_played(await spotify.search(q, field))
             except SpotifyError as e:
                 raise HTTPException(502, str(e))
-        marks = db.played_info(source, [r["source_id"] for r in rows])
-        for r in rows:
-            r.update(marks.get(r["source_id"], {"played_at": None, "queued": False}))
-        return rows
+        # both at once: Spotify problems mustn't hide local results
+        local = local_rows(q, field, limit=20)
+        remote: list[dict] = []
+        if q.strip() and spotify.connected:
+            try:
+                remote = await spotify.search(q, field)
+            except SpotifyError as e:
+                log.warning("Spotify search failed: %s", e)
+        merged = [r for pair in zip(local, remote) for r in pair]
+        merged += local[len(remote):] + remote[len(local):]
+        return mark_played(merged)
 
     # -- adding / requesting -------------------------------------------------
 
@@ -256,6 +297,26 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
                 db.run("UPDATE tracks SET play_next=1 WHERE id=?", track_id)
                 db.place(track_id, slot)
         return {"requested": True, "granted": granted, "chance": round(chance, 3)}
+
+    def enqueue(user_id: int, source: str, source_id: str, meta: dict) -> tuple[int, float, bool]:
+        """Shuffle one track into the queue under the normal rules; returns (id, importance, replay)."""
+        replay = db.last_played_at(source, source_id) is not None
+        with db.transaction():
+            fresh = db.user(user_id)
+            weight = fairness.importance(fresh["tracks_added"], s.importance_decay)
+            if replay:  # already played tonight: allowed, but it goes to the back of the line
+                weight *= max(0.0, min(s.replay_importance, 1.0))
+            index = fairness.insertion_index(len(db.queue()), weight, protected_front=db.play_next_count())
+            tid = db.run(
+                "INSERT INTO tracks(source,source_id,title,artist,album,duration_ms,art_url,art_large,added_by,"
+                "importance,replay,added_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                source, source_id, meta["title"], meta["artist"], meta["album"],
+                meta["duration_ms"], meta["art_url"], meta.get("art_large", ""), user_id, weight,
+                int(replay), time.time(),
+            )
+            db.place(tid, index)
+            db.run("UPDATE users SET tracks_added=tracks_added+1 WHERE id=?", user_id)
+        return tid, weight, replay
 
     @app.post("/api/queue")
     async def add_track(body: AddIn, user: dict = Depends(current_user)):
@@ -276,25 +337,7 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
 
         if db.is_queued_or_playing(body.source, body.source_id):
             raise HTTPException(409, "That track is already in the queue")
-
-        replay = db.last_played_at(body.source, body.source_id) is not None
-        with db.transaction():
-            fresh = db.user(user["id"])
-            weight = fairness.importance(fresh["tracks_added"], s.importance_decay)
-            if replay:  # already played tonight: allowed, but it goes to the back of the line
-                weight *= max(0.0, min(s.replay_importance, 1.0))
-            queue_len = len(db.queue())
-            index = fairness.insertion_index(queue_len, weight, protected_front=db.play_next_count())
-            tid = db.run(
-                "INSERT INTO tracks(source,source_id,title,artist,album,duration_ms,art_url,art_large,added_by,"
-                "importance,replay,added_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                body.source, body.source_id, meta["title"], meta["artist"], meta["album"],
-                meta["duration_ms"], meta["art_url"], meta.get("art_large", ""), user["id"], weight,
-                int(replay), time.time(),
-            )
-            db.place(tid, index)
-            db.run("UPDATE users SET tracks_added=tracks_added+1 WHERE id=?", user["id"])
-
+        tid, weight, replay = enqueue(user["id"], body.source, body.source_id, meta)
         result = {"id": tid, "importance": round(weight, 3), "replay": replay, "requested": False, "granted": False}
         if body.play_next:
             result.update(request_next(db.user(user["id"]), tid))
@@ -432,7 +475,7 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
 
     @app.get("/screen", response_class=HTMLResponse)
     def screen_page():
-        return FileResponse(STATIC / "screen.html")
+        return FileResponse(STATIC / "screen.html", headers=NO_CACHE)
 
     @app.get("/api/screen")
     def screen_state(request: Request, key: str = ""):
@@ -447,7 +490,60 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
             "guest_url": base_url(request),
             "pin": s.party_pin,
             "guests": db.one("SELECT COUNT(*) AS n FROM users WHERE banned=0")["n"],
+            **appearance(),
         }
+
+    # -- name and theme ----------------------------------------------------------
+    @app.post("/api/admin/appearance")
+    def set_appearance(body: AppearanceIn, _: dict = Depends(admin_user)):
+        if body.name is not None:
+            name = " ".join(body.name.split())
+            db.set_kv("party_name", name if name and name != DEFAULT_NAME else None)
+        if body.theme is not None:
+            if body.theme not in THEMES:
+                raise HTTPException(400, "Unknown theme")
+            db.set_kv("theme", body.theme)
+        return appearance()
+
+    # -- Spotify playlists (the host's account) ------------------------------------
+    def spotify_call_error(e: SpotifyError) -> HTTPException:
+        return HTTPException(403 if e.status == 403 else 502, str(e))
+
+    @app.get("/api/spotify/playlists")
+    async def spotify_playlists(_: dict = Depends(admin_user)):
+        if not spotify.connected:
+            raise HTTPException(400, "Connect Spotify first")
+        try:
+            return await spotify.playlists()
+        except SpotifyError as e:
+            raise spotify_call_error(e)
+
+    @app.get("/api/spotify/playlists/{playlist_id}")
+    async def spotify_playlist(playlist_id: str, _: dict = Depends(admin_user)):
+        try:
+            return mark_played(await spotify.playlist_tracks(playlist_id))
+        except SpotifyError as e:
+            raise spotify_call_error(e)
+
+    @app.post("/api/spotify/playlists/{playlist_id}/add")
+    async def add_playlist(playlist_id: str, user: dict = Depends(admin_user)):
+        """Add a whole playlist. Each song is shuffled in on its own, under the normal rules."""
+        try:
+            tracks = await spotify.playlist_tracks(playlist_id)
+        except SpotifyError as e:
+            raise spotify_call_error(e)
+        random.shuffle(tracks)  # so the playlist's first songs don't get all the early (bigger) importance
+        added = skipped = replays = 0
+        seen: set[str] = set()
+        for t in tracks:
+            if t["source_id"] in seen or db.is_queued_or_playing("spotify", t["source_id"]):
+                skipped += 1
+                continue
+            seen.add(t["source_id"])
+            _, _, replay = enqueue(user["id"], "spotify", t["source_id"], t)
+            added += 1
+            replays += replay
+        return {"added": added, "skipped": skipped, "replays": replays}
 
     # -- media for the speaker -------------------------------------------------
     @app.get("/media/{name}")

@@ -23,7 +23,9 @@ log = logging.getLogger("jukebox.spotify")
 
 ACCOUNTS = "https://accounts.spotify.com"
 API = "https://api.spotify.com/v1"
-SCOPES = "user-read-playback-state user-modify-playback-state user-read-currently-playing"
+SCOPES = ("user-read-playback-state user-modify-playback-state user-read-currently-playing "
+          "playlist-read-private playlist-read-collaborative")
+PLAYLIST_LIMIT = 500  # most tracks taken from one playlist
 
 
 class SpotifyError(RuntimeError):
@@ -85,6 +87,8 @@ class Spotify:
         self._expires_at = time.time() + tok.get("expires_in", 3600) - 60
         if tok.get("refresh_token"):
             self.db.set_kv("spotify_refresh_token", tok["refresh_token"])
+        if "scope" in tok:  # what this connection is allowed to do (older connections can't read playlists)
+            self.db.set_kv("spotify_scope", tok["scope"] or "")
         return tok
 
     async def exchange_code(self, code: str) -> None:
@@ -94,6 +98,7 @@ class Spotify:
 
     def disconnect(self) -> None:
         self.db.set_kv("spotify_refresh_token", None)
+        self.db.set_kv("spotify_scope", None)
         self._access_token = None
         self._device_id = None
 
@@ -133,9 +138,91 @@ class Spotify:
             "art_large": images[0]["url"] if images else "",
         }
 
-    async def search(self, query: str) -> list[dict]:
-        r = await self._call("GET", "/search", params={"q": query, "type": "track", "limit": 10})
+    @staticmethod
+    def field_query(query: str, field: str = "all") -> str:
+        """Narrow a search to song titles, artists or albums with Spotify's field filters."""
+        query = " ".join(query.replace('"', " ").split())
+        tag = {"title": "track", "artist": "artist", "album": "album"}.get(field)
+        return f'{tag}:"{query}"' if tag and query else query
+
+    async def search(self, query: str, field: str = "all") -> list[dict]:
+        params = {"q": self.field_query(query, field), "type": "track", "limit": 20}
+        try:
+            r = await self._call("GET", "/search", params=params)
+        except SpotifyError as e:
+            if e.status != 400:
+                raise
+            params["limit"] = 10  # some apps are held to Spotify's smaller limit
+            r = await self._call("GET", "/search", params=params)
         return [self._track(i) for i in r.json().get("tracks", {}).get("items", []) if i]
+
+    # -- playlists -------------------------------------------------------------
+    @property
+    def can_read_playlists(self) -> bool:
+        """False when Spotify was connected before playlists were supported (reconnect to fix)."""
+        scope = self.db.get_kv("spotify_scope")
+        return scope is None or "playlist-read-private" in scope.split()
+
+    def _scope_error(self, e: SpotifyError) -> SpotifyError:
+        if e.status in (401, 403) and "scope" in str(e).lower():
+            return SpotifyError("This Spotify connection can't read playlists yet. On the host page press "
+                                "Disconnect, then Connect Spotify again.", 403)
+        return e
+
+    async def playlists(self) -> list[dict]:
+        """The connected account's playlists (its own and the ones it follows)."""
+        out: list[dict] = []
+        try:
+            for offset in range(0, 500, 50):
+                r = await self._call("GET", "/me/playlists", params={"limit": 50, "offset": offset})
+                data = r.json()
+                for p in data.get("items") or []:
+                    if not p:
+                        continue
+                    images = p.get("images") or []
+                    counts = p.get("items") or p.get("tracks") or {}
+                    out.append({
+                        "id": p["id"], "name": p.get("name") or "Untitled",
+                        "owner": (p.get("owner") or {}).get("display_name") or "",
+                        "tracks": counts.get("total", 0) if isinstance(counts, dict) else 0,
+                        "art_url": (images[-2] if len(images) > 1 else images[0])["url"] if images else "",
+                    })
+                if not data.get("next"):
+                    break
+        except SpotifyError as e:
+            raise self._scope_error(e) from e
+        return out
+
+    async def playlist_tracks(self, playlist_id: str, limit: int = PLAYLIST_LIMIT) -> list[dict]:
+        """Every playable Spotify track in a playlist (local files and podcast episodes are skipped)."""
+        out: list[dict] = []
+        paths = [f"/playlists/{playlist_id}/items", f"/playlists/{playlist_id}/tracks"]
+        offset = 0
+        try:
+            while len(out) < limit:
+                params = {"limit": 50, "offset": offset, "additional_types": "track"}
+                try:
+                    r = await self._call("GET", paths[0], params=params)
+                except SpotifyError as e:
+                    if e.status == 404 and len(paths) > 1:  # older name for the same list
+                        paths.pop(0)
+                        continue
+                    raise
+                data = r.json()
+                for entry in data.get("items") or []:
+                    item = (entry or {}).get("item") or (entry or {}).get("track")
+                    if not item or item.get("is_local") or item.get("type", "track") != "track" or not item.get("id"):
+                        continue
+                    out.append(self._track(item))
+                offset += 50
+                if not data.get("next"):
+                    break
+        except SpotifyError as e:
+            if e.status == 403 and "scope" not in str(e).lower():
+                raise SpotifyError("Spotify won't share that playlist's songs with this app. It can only read "
+                                   "playlists you made or collaborate on.", 403) from e
+            raise self._scope_error(e) from e
+        return out[:limit]
 
     async def get_track(self, track_id: str) -> dict:
         r = await self._call("GET", f"/tracks/{track_id}")

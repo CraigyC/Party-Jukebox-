@@ -52,6 +52,24 @@ To use a different folder, change **Music folder**. Anything under `/media` or `
 4. On your phone, open Spotify and play something on the WiiM once, so Spotify knows about it.
    Then press **Show Spotify devices** on the host page. Put the WiiM's name in **Spotify device name**, then save and restart.
 
+**Spotify playlists.** As the host, open the **Playlists** tab under *Add a track* to see your Spotify playlists.
+Tap **Songs** to pick from one, or **Add all** to add the whole playlist. Each song is still shuffled into the queue on
+its own, under the normal rules: they count as tracks you've added, so the later ones rank lower. Press ↺ next to your
+name in the guest list to reset your count. Songs already in the queue are skipped.
+If you connected Spotify before version 1.5, press **Disconnect** and then **Connect Spotify** again once, so the
+jukebox is allowed to read your playlists. Spotify only shares the songs of playlists you made or collaborate on.
+
+## Searching
+
+Guests search **All** (Spotify and the local library together), or just **Spotify** or **Local**.
+The **Match** buttons narrow a search to song names, artists or albums. Results show 💿 Local or Spotify, plus
+"played 20 min ago" for songs that have already played.
+
+## Name and theme
+
+Under *Host controls* → **Name & theme**, rename the jukebox (shown in the header and on the now-playing screen)
+and pick a theme: Neon night, Cyberpunk, Hawaiian or Christmas. The change shows on every phone and screen within a few seconds.
+
 ## Mixing Spotify and local music: use Music Assistant (recommended)
 
 Out of the box, Spotify tracks reach the WiiM through Spotify Connect, and local tracks through Home Assistant.
@@ -100,6 +118,7 @@ Set either to `0` to turn that rule off.
   For Spotify, check the device name, and play something on the WiiM from the Spotify app once.
 * **Guests can't open the page.** Make sure their phones are on the same Wi-Fi as Home Assistant. Check that port 8000
   hasn't been changed on the add-on's Configuration tab, under Network.
+* **The page still looks old after an update.** Reload it once. From 1.5 on, the page always checks for a new version.
 * **Someone lost their name** (e.g. they switched phones). On the host page, press 🗑 next to them in the guest list.
   That frees the name.
 
