@@ -1,1 +1,1 @@
-__version__ = "1.2.4"  # keep in step with config.yaml
+__version__ = "1.3.0"  # keep in step with config.yaml

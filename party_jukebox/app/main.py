@@ -193,6 +193,7 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
                         "files_seen": library.progress["files_seen"]},
             "version": __version__,
             "spotify_configured": spotify.configured,
+            "player": s.player if user["is_admin"] else "",
             "spotify_problem": spotify.config_problem() if user["is_admin"] else "",
         }
 

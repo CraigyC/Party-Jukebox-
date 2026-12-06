@@ -8,11 +8,15 @@ configuration:
   player:
     name: Speaker connection
     description: >-
-      homeassistant = play through a Home Assistant media player (set the entity below).
-      wiim = talk to the WiiM directly (set its IP below). dummy = no speaker, for testing.
+      music_assistant = recommended if you mix Spotify and local music; everything goes through
+      Music Assistant as one stream (set its WiiM entity below). homeassistant = play local files through
+      a Home Assistant media player and Spotify via Spotify Connect. wiim = talk to the WiiM directly
+      (set its IP below). dummy = no speaker, for testing.
   ha_entity_id:
     name: Media player entity
-    description: Your WiiM's entity in Home Assistant, e.g. media_player.wiim_pro
+    description: >-
+      Your WiiM's entity in Home Assistant, e.g. media_player.wiim_pro. With music_assistant, use the
+      WiiM entity that belongs to the Music Assistant integration.
   wiim_host:
     name: WiiM IP address
     description: Only needed when Speaker connection is "wiim".

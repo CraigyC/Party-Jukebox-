@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .config import Settings
 from .db import DB
-from .players import DummyPlayer, Player, SpotifyPlayer, Status, make_local_player
+from .players import DummyPlayer, MusicAssistantPlayer, Player, SpotifyPlayer, Status, make_local_player
 from .spotify import Spotify
 
 log = logging.getLogger("jukebox.engine")
@@ -20,7 +20,10 @@ class Engine:
     def __init__(self, settings: Settings, db: DB, spotify: Spotify):
         self.s, self.db = settings, db
         self.local = make_local_player(settings)
-        self.spotify = DummyPlayer() if isinstance(self.local, DummyPlayer) else SpotifyPlayer(spotify)
+        if isinstance(self.local, (DummyPlayer, MusicAssistantPlayer)):
+            self.spotify = self.local  # one player for every source
+        else:
+            self.spotify = SpotifyPlayer(spotify)
         self.lock = asyncio.Lock()
         self.paused = db.get_kv("paused") == "1"
         self.last_status = Status()

@@ -148,7 +148,7 @@ class HomeAssistantPlayer(Player):
 
     def __init__(self, url: str, token: str, entity_id: str):
         if not (url and token and entity_id):
-            raise RuntimeError("PLAYER=homeassistant needs HA_URL, HA_TOKEN and HA_ENTITY_ID")
+            raise RuntimeError("this speaker connection needs a Home Assistant media player entity (HA_ENTITY_ID / ha_entity_id)")
         self.url, self.entity = url, entity_id
         self.http = httpx.AsyncClient(timeout=8, headers={"Authorization": f"Bearer {token}"})
 
@@ -197,6 +197,33 @@ class HomeAssistantPlayer(Player):
         await self._service("media_player", "volume_set", volume_level=max(0, min(100, volume)) / 100)
 
 
+class MusicAssistantPlayer(HomeAssistantPlayer):
+    """Hands every track - Spotify or local - to Music Assistant, which streams it to the speaker.
+
+    The speaker then always plays one stream from one source, so mixing Spotify and local tracks
+    doesn't make it switch inputs. Music Assistant logs into Spotify itself; this app's Spotify
+    connection is still used for guests' searches.
+    """
+
+    name = "music_assistant"
+
+    async def play(self, track, url):
+        if track["source"] == "spotify":
+            media_id = f"spotify:track:{track['source_id']}"
+        elif url:
+            media_id = url
+        else:
+            raise RuntimeError("nothing to play")
+        # one track at a time: the jukebox decides what comes next, so replace MA's queue each time
+        await self._service("music_assistant", "play_media", media_id=media_id, media_type="track",
+                            enqueue="replace", radio_mode=False)
+
+    async def status(self):
+        st = await super().status()
+        st.ident = None  # MA reports its own queue ids, not ours
+        return st
+
+
 class SpotifyPlayer(Player):
     """Spotify Connect: tells Spotify to play the track on the configured device (the WiiM)."""
 
@@ -239,6 +266,8 @@ class SpotifyPlayer(Player):
 def make_local_player(s: Settings) -> Player:
     if s.player == "wiim":
         return WiimPlayer(s.wiim_host)
+    if s.player in ("music_assistant", "musicassistant", "ma"):
+        return MusicAssistantPlayer(s.ha_url, s.ha_token, s.ha_entity_id)
     if s.player in ("homeassistant", "ha"):
         return HomeAssistantPlayer(s.ha_url, s.ha_token, s.ha_entity_id)
     return DummyPlayer()

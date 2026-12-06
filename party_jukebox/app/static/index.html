@@ -346,6 +346,8 @@ function render(d) {
   $("#sp-connect").classList.toggle("hidden", d.sources.spotify || !d.spotify_configured);
   $("#sp-disconnect").classList.toggle("hidden", !d.sources.spotify);
   $("#sp-paste").classList.toggle("hidden", d.sources.spotify || !d.spotify_configured);
+  // with Music Assistant, MA picks the speaker itself; the Spotify device list doesn't apply
+  $("#sp-devices").classList.toggle("hidden", d.player === "music_assistant");
   $("#sp-problem").textContent = d.spotify_problem || "";
   $("#sp-problem").classList.toggle("hidden", !d.spotify_problem);
 

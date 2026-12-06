@@ -29,6 +29,9 @@ Each guest sees their own current importance and their play-next odds. Every que
 * **Local files** are served by the jukebox at `PUBLIC_BASE_URL/media/...`. The WiiM is told to play that URL.
   `PLAYER=wiim` talks to the WiiM's own HTTP API, which is the simplest option and needs no Home Assistant.
   `PLAYER=homeassistant` sends the URL to a HA `media_player` entity instead.
+* **Mixing both (recommended):** with `PLAYER=music_assistant`, every track goes through [Music Assistant](https://music-assistant.io).
+  Music Assistant then streams Spotify and local tracks alike to the WiiM, so the WiiM never has to switch inputs.
+  See the add-on's [DOCS.md](party_jukebox/DOCS.md) for setup.
 * **Spotify** tracks are started on the WiiM through Spotify Connect, using the host's account.
   **Spotify Premium is required.**
 * The app checks the speaker every 2 seconds. When a track ends it starts the next one.

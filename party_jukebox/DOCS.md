@@ -52,6 +52,35 @@ To use a different folder, change **Music folder**. Anything under `/media` or `
 4. On your phone, open Spotify and play something on the WiiM once, so Spotify knows about it.
    Then press **Show Spotify devices** on the host page. Put the WiiM's name in **Spotify device name**, then save and restart.
 
+## Mixing Spotify and local music: use Music Assistant (recommended)
+
+Out of the box, Spotify tracks reach the WiiM through Spotify Connect, and local tracks through Home Assistant.
+Each time the queue switches between them, the WiiM has to switch inputs. That can be unreliable.
+
+**Music Assistant** fixes this. Every track, from either source, goes to the WiiM as one stream from one place.
+The jukebox still handles guests, fairness and the queue, then hands each track to Music Assistant to play.
+
+1. **Install Music Assistant.** Go to **Settings → Add-ons → Add-on Store**, search for **Music Assistant Server**,
+   then click **Install** and **Start**.
+2. **Set it up.** Open its web UI. Then go to **Settings → Providers**:
+   * **Music providers:** add **Spotify** and log in with the Spotify account you use for the jukebox (Premium).
+     Local files don't need a provider: the jukebox sends them to Music Assistant itself.
+   * **Player providers:** add a player provider your WiiM supports. **DLNA/UPnP** or **AirPlay** usually works,
+     or a WiiM/LinkPlay provider if your version has one. Check the WiiM appears under **Players** in Music Assistant.
+   * Open the WiiM player's settings and turn **Don't stop the music** off.
+     Otherwise Music Assistant adds its own songs when each jukebox track ends.
+3. **Connect it to Home Assistant.** Go to **Settings → Devices & services**. Music Assistant is usually shown as
+   *discovered*; click **Add**. This creates a media player for the WiiM that belongs to **Music Assistant**.
+   It's a different entity from the LinkPlay one, often ending in `_2`.
+4. **Point the jukebox at it.** In this add-on's Configuration tab:
+   * set **Speaker connection** to `music_assistant`;
+   * set **Media player entity** to the Music Assistant WiiM entity from step 3.
+
+   Save and restart the add-on.
+
+The jukebox's own **Connect Spotify** is still needed: guests' Spotify searches go through it.
+The device picker isn't needed in this mode, because Music Assistant chooses the speaker.
+
 ## How the fairness works
 
 * **Importance.** Each guest's 1st track counts 100%. Their 2nd counts 50%, 3rd 33%, 4th 25%, and so on.

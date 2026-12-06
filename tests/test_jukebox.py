@@ -427,3 +427,47 @@ def test_host_can_choose_the_spotify_device(tmp_path, monkeypatch):
     sp._device_id = None  # choice must survive a restart: it's read back from the database
     aio.run(sp.play("t1"))
     assert ("PUT", "/me/player/play", "dev-b") in played
+
+
+# ---------------------------------------------------------------- Music Assistant
+def test_music_assistant_plays_every_source_through_one_player(tmp_path):
+    import asyncio as aio
+    import json
+
+    import httpx
+
+    from app.db import DB
+    from app.engine import Engine
+    from app.players import MusicAssistantPlayer
+    from app.spotify import Spotify
+
+    calls = []
+    ha_state = {"state": "playing"}
+
+    def handler(req: httpx.Request):
+        if req.method == "POST":
+            calls.append((req.url.path, json.loads(req.content)))
+            return httpx.Response(200, json=[])
+        return httpx.Response(200, json={"state": ha_state["state"], "attributes": {"media_duration": 200}})
+
+    s = Settings(admin_password="pw", player="music_assistant", ha_url="http://supervisor/core", ha_token="t",
+                 ha_entity_id="media_player.wiim_ma", public_base_url="http://192.168.4.247:8000",
+                 music_dir=str(tmp_path))
+    db = DB(str(tmp_path / "j.db"))
+    engine = Engine(s, db, Spotify(s, db))
+    assert isinstance(engine.local, MusicAssistantPlayer) and engine.spotify is engine.local
+    engine.local.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    spotify_track = {"source": "spotify", "source_id": "abc123"}
+    local_track = {"source": "local", "source_id": "f00"}
+    aio.run(engine.local.play(spotify_track, None))
+    aio.run(engine.local.play(local_track, "http://192.168.4.247:8000/media/f00.flac"))
+    assert [c[0] for c in calls] == ["/core/api/services/music_assistant/play_media"] * 2
+    assert calls[0][1] == {"entity_id": "media_player.wiim_ma", "media_id": "spotify:track:abc123",
+                           "media_type": "track", "enqueue": "replace", "radio_mode": False}
+    assert calls[1][1]["media_id"] == "http://192.168.4.247:8000/media/f00.flac"
+
+    assert aio.run(engine.local.status()).state == "playing"
+    ha_state["state"] = "idle"
+    st = aio.run(engine.local.status())
+    assert st.state == "stopped" and st.ident is None

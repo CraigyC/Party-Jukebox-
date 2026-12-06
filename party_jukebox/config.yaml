@@ -1,5 +1,5 @@
 name: Party Jukebox
-version: "1.2.4"
+version: "1.3.0"
 slug: party_jukebox
 description: Guests add songs from their phones; fair, shuffled party queue played on your WiiM.
 url: https://github.com/CraigyC/party-jukebox-
@@ -39,7 +39,7 @@ options:
 schema:
   admin_password: password
   party_pin: str?
-  player: list(homeassistant|wiim|dummy)
+  player: list(music_assistant|homeassistant|wiim|dummy)
   ha_entity_id: str?
   wiim_host: str?
   music_dir: str
