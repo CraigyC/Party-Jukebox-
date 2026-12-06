@@ -189,6 +189,7 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
                         "files_seen": library.progress["files_seen"]},
             "version": __version__,
             "spotify_configured": spotify.configured,
+            "spotify_problem": spotify.config_problem() if user["is_admin"] else "",
         }
 
     # -- search ------------------------------------------------------------
@@ -366,8 +367,15 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
     # -- Spotify connection (admin) -----------------------------------------------
     @app.get("/spotify/login")
     def spotify_login(request: Request, _: dict = Depends(admin_user)):
-        if not spotify.configured:
-            raise HTTPException(400, "Set SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET first")
+        problem = (spotify.config_problem() if spotify.configured
+                   else "Set the Spotify client ID and client secret in the add-on options first.")
+        if problem:
+            # this opens in its own tab, so answer with a readable page rather than JSON
+            return HTMLResponse(
+                "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>"
+                "<title>Spotify setup</title><body style='font:17px/1.5 system-ui;max-width:34em;margin:2em auto;"
+                f"padding:0 16px;background:#14111f;color:#f3f0ff'><h2>Spotify isn't set up yet</h2><p>{problem}</p>",
+                status_code=400)
         url, state_token = spotify.authorize_url()
         # kept in the DB (not the session) because the callback may arrive on a different
         # host name, e.g. 127.0.0.1, which Spotify requires for non-https redirect URIs

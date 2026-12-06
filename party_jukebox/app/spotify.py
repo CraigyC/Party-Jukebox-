@@ -7,6 +7,7 @@ by telling Spotify to start them on the WiiM's Spotify Connect device.
 from __future__ import annotations
 
 import base64
+import re
 import logging
 import secrets
 import time
@@ -41,6 +42,17 @@ class Spotify:
     @property
     def configured(self) -> bool:
         return self.s.spotify_configured
+
+    def config_problem(self) -> str:
+        """Catch the common mistake of entering a Spotify username/password instead of the app's codes."""
+        if not self.configured:
+            return ""
+        looks_ok = lambda v: re.fullmatch(r"[0-9a-fA-F]{32}", v.strip()) is not None  # noqa: E731
+        if not looks_ok(self.s.spotify_client_id) or not looks_ok(self.s.spotify_client_secret):
+            return ("The Spotify client ID and secret aren't your Spotify login. They're two 32-character codes "
+                    "from an app you create at developer.spotify.com (Dashboard → Create app → Settings). "
+                    "Put those in the add-on options, then restart the add-on.")
+        return ""
 
     @property
     def connected(self) -> bool:

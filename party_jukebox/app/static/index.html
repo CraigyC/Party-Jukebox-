@@ -189,6 +189,7 @@
           <div class="searchrow"><input type="text" id="sp-url" placeholder="http://127.0.0.1:8000/spotify/callback?code=…">
             <button id="sp-finish">Finish</button></div>
         </div>
+        <div id="sp-problem" class="err hidden"></div>
         <p class="help" id="sp-devlist"></p>
       </div>
       <div class="row">
@@ -345,6 +346,8 @@ function render(d) {
   $("#sp-connect").classList.toggle("hidden", d.sources.spotify || !d.spotify_configured);
   $("#sp-disconnect").classList.toggle("hidden", !d.sources.spotify);
   $("#sp-paste").classList.toggle("hidden", d.sources.spotify || !d.spotify_configured);
+  $("#sp-problem").textContent = d.spotify_problem || "";
+  $("#sp-problem").classList.toggle("hidden", !d.spotify_problem);
 
   // queue
   $("#q-count").textContent = d.queue.length || "";

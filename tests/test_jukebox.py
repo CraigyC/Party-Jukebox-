@@ -195,7 +195,7 @@ def test_addon_options_and_supervisor_defaults(tmp_path, monkeypatch):
 
 def test_spotify_connect_by_pasting_redirect_url(tmp_path, monkeypatch):
     s = Settings(admin_password="pw", db_path=str(tmp_path / "j.db"), music_dir=str(tmp_path),
-                 spotify_client_id="id", spotify_client_secret="secret")
+                 spotify_client_id="a" * 32, spotify_client_secret="b" * 32)
     app = create_app(s, start_engine=False)
     got = []
 
@@ -295,3 +295,23 @@ def test_login_page_knows_whether_a_pin_is_needed(setup):
     with TestClient(app) as anon:
         info = anon.get("/api/info").json()
         assert info["pin_required"] is True and info["pin_numeric"] is True
+
+
+def test_spotify_login_details_instead_of_app_codes_are_caught(tmp_path):
+    s = Settings(admin_password="pw", db_path=str(tmp_path / "j.db"), music_dir=str(tmp_path),
+                 spotify_client_id="daphne@example.com", spotify_client_secret="hunter2")
+    app = create_app(s, start_engine=False)
+    with TestClient(app) as host:
+        host.post("/api/login", json={"name": "Host", "admin_password": "pw"})
+        assert "developer.spotify.com" in host.get("/api/state").json()["spotify_problem"]
+        r = host.get("/spotify/login", follow_redirects=False)
+        assert r.status_code == 400 and "isn't your Spotify login" not in r.text and "aren't your Spotify login" in r.text
+
+    s.spotify_client_id, s.spotify_client_secret = "4f8a9c2e7b1d4e6fa0c3b5d7e9f1a2b4", "0" * 32
+    app = create_app(s, start_engine=False)
+    with TestClient(app) as host:
+        host.post("/api/login", json={"name": "Host2", "admin_password": "pw"})
+        assert host.get("/api/state").json()["spotify_problem"] == ""
+        r = host.get("/spotify/login", follow_redirects=False)
+        assert r.status_code in (302, 307), (r.status_code, r.text[:300])
+        assert "accounts.spotify.com" in r.headers["location"]
