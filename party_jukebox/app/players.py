@@ -28,6 +28,12 @@ class Status:
     detail: str = ""                # human-readable description, for error messages
 
 
+class ServiceError(RuntimeError):
+    def __init__(self, message: str, status: int = 0, body: str = ""):
+        super().__init__(message)
+        self.status, self.body = status, body
+
+
 class Player:
     name = "base"
     # True when status().ident names the song the speaker is actually playing, so the engine can
@@ -160,7 +166,8 @@ class HomeAssistantPlayer(Player):
     async def _service(self, domain: str, service: str, **data) -> None:
         r = await self.http.post(f"{self.url}/api/services/{domain}/{service}", json={"entity_id": self.entity, **data})
         if r.status_code >= 400:
-            raise RuntimeError(f"Home Assistant {domain}.{service} failed: {r.status_code} {r.text[:200]}")
+            raise ServiceError(f"Home Assistant {domain}.{service} failed: {r.status_code} {r.text[:200]}",
+                               r.status_code, r.text)
 
     async def play(self, track, url):
         if not url:
@@ -214,16 +221,55 @@ class MusicAssistantPlayer(HomeAssistantPlayer):
     name = "music_assistant"
     reports_track_changes = True
 
-    async def play(self, track, url):
-        if track["source"] == "spotify":
-            media_id = f"spotify:track:{track['source_id']}"
-        elif url:
-            media_id = url
-        else:
-            raise RuntimeError("nothing to play")
+    # ways of naming a Spotify track that different Music Assistant versions understand
+    SPOTIFY_FORMATS = ("spotify://track/{id}", "https://open.spotify.com/track/{id}", "spotify:track:{id}")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._spotify_format: str | None = None  # the format that worked last time
+
+    async def _play_media(self, media_id: str, **extra) -> None:
         # one track at a time: the jukebox decides what comes next, so replace MA's queue each time
         await self._service("music_assistant", "play_media", media_id=media_id, media_type="track",
-                            enqueue="replace", radio_mode=False)
+                            enqueue="replace", radio_mode=False, **extra)
+
+    @staticmethod
+    def _not_found(e: ServiceError) -> bool:
+        return e.status in (400, 404, 500) and ("not be found" in e.body or "not found" in e.body.lower()
+                                                 or "invalid" in e.body.lower())
+
+    async def play(self, track, url):
+        if track["source"] != "spotify":
+            if not url:
+                raise RuntimeError("nothing to play")
+            await self._play_media(url)
+            return
+
+        formats = list(self.SPOTIFY_FORMATS)
+        if self._spotify_format:
+            formats.remove(self._spotify_format)
+            formats.insert(0, self._spotify_format)
+        for fmt in formats:
+            try:
+                await self._play_media(fmt.format(id=track["source_id"]))
+                if fmt != self._spotify_format:
+                    log.info("Music Assistant accepts Spotify tracks as %s", fmt.format(id="<id>"))
+                self._spotify_format = fmt
+                return
+            except ServiceError as e:
+                if not self._not_found(e):
+                    raise
+        # last resort: let Music Assistant search its own providers by title and artist
+        first_artist = (track.get("artist") or "").split(",")[0].strip()
+        try:
+            await self._play_media(track["title"], **({"artist": first_artist} if first_artist else {}))
+            log.info("Music Assistant found '%s' by searching for it", track["title"])
+        except ServiceError as e:
+            if self._not_found(e):
+                raise RuntimeError(
+                    "Music Assistant couldn't find this Spotify track. In Music Assistant, check that Spotify is "
+                    "added under Settings → Providers (music) and logged in to your Premium account.") from e
+            raise
 
     async def status(self):
         st = await super().status()

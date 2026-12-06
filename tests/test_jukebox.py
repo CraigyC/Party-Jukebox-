@@ -463,7 +463,7 @@ def test_music_assistant_plays_every_source_through_one_player(tmp_path):
     aio.run(engine.local.play(spotify_track, None))
     aio.run(engine.local.play(local_track, "http://192.168.4.247:8000/media/f00.flac"))
     assert [c[0] for c in calls] == ["/core/api/services/music_assistant/play_media"] * 2
-    assert calls[0][1] == {"entity_id": "media_player.wiim_ma", "media_id": "spotify:track:abc123",
+    assert calls[0][1] == {"entity_id": "media_player.wiim_ma", "media_id": "spotify://track/abc123",
                            "media_type": "track", "enqueue": "replace", "radio_mode": False}
     assert calls[1][1]["media_id"] == "http://192.168.4.247:8000/media/f00.flac"
 
@@ -552,3 +552,42 @@ def test_spotify_track_that_never_starts_explains_what_spotify_saw(setup, monkey
     aio.run(run())
     err = engine.last_error
     assert "Dubstep Proper" in err and "Smartphone" in err and "music_assistant" in err
+
+
+def test_music_assistant_tries_other_spotify_formats_then_search(tmp_path):
+    import asyncio as aio
+    import json
+
+    import httpx
+
+    from app.players import MusicAssistantPlayer
+
+    sent = []
+    accept = {"https://open.spotify.com/track/xyz"}
+    not_found = httpx.Response(500, json={"message": "The requested media item could not be found."})
+
+    def handler(req: httpx.Request):
+        body = json.loads(req.content)
+        sent.append(body["media_id"])
+        return httpx.Response(200, json=[]) if body["media_id"] in accept else not_found
+
+    ma = MusicAssistantPlayer("http://supervisor/core", "t", "media_player.office_2")
+    ma.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    track = {"source": "spotify", "source_id": "xyz", "title": "Papua New Guinea",
+             "artist": "The Future Sound Of London, Someone"}
+
+    aio.run(ma.play(track, None))
+    assert sent == ["spotify://track/xyz", "https://open.spotify.com/track/xyz"]
+    sent.clear()
+    aio.run(ma.play(track, None))  # remembers the format that worked
+    assert sent == ["https://open.spotify.com/track/xyz"]
+
+    # nothing matches: falls back to a search by title + first artist, then explains
+    accept.clear()
+    sent.clear()
+    with pytest.raises(RuntimeError, match="check that Spotify is added"):
+        aio.run(ma.play(track, None))
+    assert sent[-1] == "Papua New Guinea" and len(sent) == 4
+
+    accept.add("Papua New Guinea")
+    aio.run(ma.play(track, None))
