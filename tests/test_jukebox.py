@@ -315,3 +315,70 @@ def test_spotify_login_details_instead_of_app_codes_are_caught(tmp_path):
         r = host.get("/spotify/login", follow_redirects=False)
         assert r.status_code in (302, 307), (r.status_code, r.text[:300])
         assert "accounts.spotify.com" in r.headers["location"]
+
+
+# ---------------------------------------------------------------- Spotify device handling
+def test_pick_spotify_device():
+    from app.spotify import Spotify
+
+    phone = {"id": "p", "name": "Daphne's iPhone", "is_active": True}
+    wiim = {"id": "w", "name": "WiiM Pro Plus", "is_active": False}
+    assert Spotify.pick_device([phone, wiim])["id"] == "w"            # finds the WiiM by itself
+    assert Spotify.pick_device([phone, wiim], "wiim pro")["id"] == "w"  # partial, any case
+    assert Spotify.pick_device([phone, wiim], "Kitchen") is None
+    assert Spotify.pick_device([phone])["id"] == "p"                  # only/active device
+    assert Spotify.pick_device([]) is None
+
+
+def _fake_spotify(tmp_path, devices, play_404_first=True):
+    import httpx
+
+    from app.db import DB
+    from app.spotify import Spotify
+
+    calls = []
+    state = {"played": 0}
+
+    def handler(req: httpx.Request):
+        calls.append((req.method, req.url.path, dict(req.url.params)))
+        if req.url.path == "/v1/me/player/devices":
+            return httpx.Response(200, json={"devices": devices})
+        if req.url.path == "/v1/me/player/play":
+            state["played"] += 1
+            if play_404_first and state["played"] == 1:
+                return httpx.Response(404, json={"error": {"reason": "NO_ACTIVE_DEVICE"}})
+            return httpx.Response(204)
+        return httpx.Response(204)
+
+    s = Settings(admin_password="pw", spotify_client_id="a" * 32, spotify_client_secret="b" * 32)
+    sp = Spotify(s, DB(str(tmp_path / "j.db")))
+    sp.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    sp._access_token, sp._expires_at = "tok", float("inf")
+    return sp, calls
+
+
+def test_spotify_wakes_an_idle_wiim_then_plays(tmp_path, monkeypatch):
+    import asyncio as aio
+
+    from app import spotify as spmod
+
+    async def no_sleep(_):
+        pass
+
+    monkeypatch.setattr(spmod.asyncio, "sleep", no_sleep)
+    sp, calls = _fake_spotify(tmp_path, [{"id": "w", "name": "WiiM Pro", "is_active": False}])
+    aio.run(sp.play("track1"))
+    plays = [c for c in calls if c[1] == "/v1/me/player/play"]
+    assert len(plays) == 2 and all(c[2]["device_id"] == "w" for c in plays)
+    assert ("PUT", "/v1/me/player", {}) in calls  # transferred to the WiiM in between
+
+
+def test_spotify_explains_when_it_cannot_see_the_wiim(tmp_path):
+    import asyncio as aio
+
+    from app.spotify import SpotifyError
+
+    sp, _ = _fake_spotify(tmp_path, [])
+    with pytest.raises(SpotifyError) as err:
+        aio.run(sp.play("track1"))
+    assert "can't see the WiiM" in str(err.value) and "play any song on the WiiM once" in str(err.value)

@@ -6,9 +6,10 @@ by telling Spotify to start them on the WiiM's Spotify Connect device.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
-import re
 import logging
+import re
 import secrets
 import time
 from urllib.parse import urlencode
@@ -26,7 +27,9 @@ SCOPES = "user-read-playback-state user-modify-playback-state user-read-currentl
 
 
 class SpotifyError(RuntimeError):
-    pass
+    def __init__(self, message: str, status: int = 0):
+        super().__init__(message)
+        self.status = status
 
 
 class Spotify:
@@ -111,7 +114,7 @@ class Spotify:
             headers = {"Authorization": f"Bearer {await self._token()}"}
             r = await self.http.request(method, f"{API}{path}", headers=headers, **kw)
         if r.status_code >= 400:
-            raise SpotifyError(f"{method} {path} -> {r.status_code} {r.text[:200]}")
+            raise SpotifyError(f"{method} {path} -> {r.status_code} {r.text[:200]}", r.status_code)
         return r
 
     # -- catalogue -----------------------------------------------------------
@@ -141,35 +144,67 @@ class Spotify:
         r = await self._call("GET", "/me/player/devices")
         return r.json().get("devices", [])
 
-    async def _device(self) -> str | None:
+    @staticmethod
+    def pick_device(devices: list[dict], wanted_name: str = "") -> dict | None:
+        """Choose the speaker to play on: the configured name, else something called WiiM,
+        else whatever is already playing, else the only device Spotify can see."""
+        if wanted_name:
+            want = wanted_name.strip().lower()
+            for match in (lambda n: n == want, lambda n: want in n):
+                found = [d for d in devices if match(d.get("name", "").lower())]
+                if found:
+                    return found[0]
+            return None
+        for test in (lambda d: "wiim" in d.get("name", "").lower(), lambda d: d.get("is_active")):
+            found = [d for d in devices if test(d)]
+            if found:
+                return found[0]
+        return devices[0] if len(devices) == 1 else None
+
+    async def _device(self) -> str:
         if self._device_id:
             return self._device_id
-        if not self.s.spotify_device_name:
-            return None  # play on whatever device is active
-        want = self.s.spotify_device_name.lower()
-        for d in await self.devices():
-            if d.get("name", "").lower() == want:
-                self._device_id = d["id"]
-                return self._device_id
+        devices = await self.devices()
+        dev = self.pick_device(devices, self.s.spotify_device_name)
+        if dev:
+            log.info("playing Spotify on '%s'", dev.get("name"))
+            self._device_id = dev["id"]
+            return self._device_id
+        seen = ", ".join(f"'{d.get('name')}'" for d in devices) or "none"
+        if self.s.spotify_device_name:
+            what = f"Spotify can't see a speaker called '{self.s.spotify_device_name}'."
+        elif devices:
+            what = "Couldn't tell which Spotify speaker is the WiiM; set 'Spotify device name' in the add-on options."
+        else:
+            what = "Spotify can't see the WiiM right now."
         raise SpotifyError(
-            f"Spotify device '{self.s.spotify_device_name}' not found. Open the Spotify app and select the WiiM "
-            "once so it shows up as a Connect device."
-        )
+            f"{what} Speakers Spotify can see: {seen}. Fix: in the Spotify app on your phone, play any song "
+            "on the WiiM once (tap the speaker icon and choose it), then try again.", 404)
+
+    async def _transfer(self, device: str) -> None:
+        """Make the speaker the active Spotify device without starting anything."""
+        await self._call("PUT", "/me/player", json={"device_ids": [device], "play": False})
+        await asyncio.sleep(1.5)
 
     async def play(self, track_id: str) -> None:
-        params = {}
-        device = await self._device()
-        if device:
-            params["device_id"] = device
+        body = {"uris": [f"spotify:track:{track_id}"]}
         try:
-            await self._call("PUT", "/me/player/play", params=params, json={"uris": [f"spotify:track:{track_id}"]})
+            device = await self._device()
+            try:
+                await self._call("PUT", "/me/player/play", params={"device_id": device}, json=body)
+            except SpotifyError as e:
+                if e.status != 404:
+                    raise
+                # idle Connect speakers often need waking up before they'll take a play command
+                await self._transfer(device)
+                await self._call("PUT", "/me/player/play", params={"device_id": device}, json=body)
         except SpotifyError:
             self._device_id = None  # device ids can change after a reboot; look it up again next time
             raise
         # don't let Spotify wander off into autoplay/shuffle after our single track
         for path, value in (("/me/player/repeat", "off"), ("/me/player/shuffle", "false")):
             try:
-                await self._call("PUT", path, params={"state": value, **params})
+                await self._call("PUT", path, params={"state": value, "device_id": device})
             except SpotifyError:
                 pass
 
