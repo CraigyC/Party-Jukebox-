@@ -25,6 +25,7 @@ class Status:
     position_ms: int = 0
     duration_ms: int = 0
     ident: str | None = None        # what the device says it is playing, if it can tell us
+    detail: str = ""                # human-readable description, for error messages
 
 
 class Player:
@@ -246,13 +247,19 @@ class SpotifyPlayer(Player):
     async def status(self):
         data = await self.sp.status()
         if not data:
-            return Status("stopped")
+            return Status("stopped", detail="Spotify says nothing is playing on any device")
         item = data.get("item") or {}
+        device = data.get("device") or {}
+        dev_id = device.get("id") or ""
+        playing = bool(data.get("is_playing"))
+        detail = (f"Spotify says it is {'playing' if playing else 'paused on'} '{item.get('name', 'nothing')}' "
+                  f"on a {device.get('type', 'device')} ({dev_id[:6] or '?'}…)")
         return Status(
-            state="playing" if data.get("is_playing") else "paused",
+            state="playing" if playing else "paused",
             position_ms=data.get("progress_ms") or 0,
             duration_ms=item.get("duration_ms") or 0,
             ident=item.get("id"),
+            detail=detail,
         )
 
     async def pause(self):

@@ -519,3 +519,36 @@ def test_engine_moves_on_when_music_assistant_adds_its_own_song(setup, monkeypat
         assert engine.now_playing()["id"] != first and len(ma.played) == 2
 
     aio.run(run())
+
+
+def test_spotify_track_that_never_starts_explains_what_spotify_saw(setup, monkeypatch):
+    import asyncio as aio
+
+    from app import engine as engmod
+    from app.players import Player, Status
+
+    app, admin, alice, bob = setup
+    engine = app.state.engine
+    db = app.state.db
+    tid = db.run("INSERT INTO tracks(source,source_id,title,added_at) VALUES('spotify','sp1','Dubstep Proper',0)")
+    db.place(tid, 0)
+
+    class StuckSpotify(Player):
+        async def play(self, track, url):
+            pass
+
+        async def status(self):
+            return Status("paused", 0, 0, "other", detail="Spotify says it is paused on 'Cirrus' on a Smartphone (55a422…)")
+
+    engine.spotify = StuckSpotify()
+    clock = [1000.0]
+    monkeypatch.setattr(engmod.time, "time", lambda: clock[0])
+
+    async def run():
+        await engine.tick()
+        clock[0] += engmod.START_TIMEOUT + 1
+        await engine.tick()
+
+    aio.run(run())
+    err = engine.last_error
+    assert "Dubstep Proper" in err and "Smartphone" in err and "music_assistant" in err

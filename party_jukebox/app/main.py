@@ -83,7 +83,8 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        log.info("Party Jukebox %s starting; music folder: %s", __version__, s.music_dir)
+        log.info("Party Jukebox %s starting; speaker connection: %s%s; music folder: %s", __version__, s.player,
+                 f" ({s.ha_entity_id})" if s.ha_entity_id else "", s.music_dir)
         if start_engine:
             # scan in the background: a big (or slow, network-mounted) library mustn't block startup
             app.state.scan_task = asyncio.create_task(run_scan())

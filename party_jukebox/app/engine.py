@@ -117,8 +117,12 @@ class Engine:
             return False
         if not self._seen_playing:
             if elapsed > START_TIMEOUT:
-                log.warning("track %s never started; skipping", cur["title"])
-                self.last_error = f"'{cur['title']}' didn't start on the speaker"
+                hint = f" {st.detail}." if st.detail else ""
+                if cur["source"] == "spotify" and not isinstance(self.spotify, type(self.local)):
+                    hint += (" Mixing Spotify and local tracks works best with Speaker connection"
+                             " set to music_assistant.")
+                log.warning("track %s never started; skipping.%s", cur["title"], hint)
+                self.last_error = f"'{cur['title']}' didn't start on the speaker.{hint}"
                 return True
             return False
         if expected_ident and st.ident and st.ident != expected_ident:
