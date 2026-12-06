@@ -471,3 +471,51 @@ def test_music_assistant_plays_every_source_through_one_player(tmp_path):
     ha_state["state"] = "idle"
     st = aio.run(engine.local.status())
     assert st.state == "stopped" and st.ident is None
+
+
+def test_engine_moves_on_when_music_assistant_adds_its_own_song(setup, monkeypatch):
+    import asyncio as aio
+
+    from app import engine as engmod
+    from app.players import Player, Status
+
+    app, admin, alice, bob = setup
+    for i in local_ids(alice)[:2]:
+        alice.post("/api/queue", json={"source": "local", "source_id": i})
+    engine = app.state.engine
+
+    class FakeMA(Player):
+        reports_track_changes = True
+
+        def __init__(self):
+            self.now = Status("stopped")
+            self.played = []
+
+        async def play(self, track, url):
+            self.played.append(track["title"])
+
+        async def status(self):
+            return self.now
+
+    ma = FakeMA()
+    engine.local = engine.spotify = ma
+    clock = [1000.0]
+    monkeypatch.setattr(engmod.time, "time", lambda: clock[0])
+
+    async def run():
+        await engine.tick()                       # starts our first track
+        first = engine.now_playing()["id"]
+        ma.now = Status("playing", 1000, 200000, "Previous Song|Someone")  # stale title at the start
+        await engine.tick()
+        clock[0] += 10
+        ma.now = Status("playing", 10000, 200000, "Song 0|Artist 0")
+        await engine.tick()                       # title settles: noted, not a change
+        clock[0] += 10
+        ma.now = Status("playing", 20000, 200000, "Song 0|Artist 0")
+        await engine.tick()
+        assert engine.now_playing()["id"] == first and len(ma.played) == 1
+        ma.now = Status("playing", 2000, 240000, "Radio Pick|Stranger")  # "don't stop the music"
+        await engine.tick()
+        assert engine.now_playing()["id"] != first and len(ma.played) == 2
+
+    aio.run(run())

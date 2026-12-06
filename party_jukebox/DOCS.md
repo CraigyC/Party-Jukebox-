@@ -67,8 +67,10 @@ The jukebox still handles guests, fairness and the queue, then hands each track 
      Local files don't need a provider: the jukebox sends them to Music Assistant itself.
    * **Player providers:** add a player provider your WiiM supports. **DLNA/UPnP** or **AirPlay** usually works,
      or a WiiM/LinkPlay provider if your version has one. Check the WiiM appears under **Players** in Music Assistant.
-   * Open the WiiM player's settings and turn **Don't stop the music** off.
-     Otherwise Music Assistant adds its own songs when each jukebox track ends.
+   * Optional: turn **Don't stop the music** off for the WiiM. It's a switch on the player's *queue*, not in its settings:
+     select the WiiM, open the full player and its queue, then look in the queue's ⋮ menu.
+     You don't have to. If Music Assistant slips in a song of its own, the jukebox notices and moves straight on to
+     the next jukebox track.
 3. **Connect it to Home Assistant.** Go to **Settings → Devices & services**. Music Assistant is usually shown as
    *discovered*; click **Add**. This creates a media player for the WiiM that belongs to **Music Assistant**.
    It's a different entity from the LinkPlay one, often ending in `_2`.

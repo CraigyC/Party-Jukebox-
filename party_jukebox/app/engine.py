@@ -14,6 +14,7 @@ from .spotify import Spotify
 log = logging.getLogger("jukebox.engine")
 
 START_TIMEOUT = 25  # seconds a track may take to start before we give up on it
+SETTLE_SECONDS = 6  # how long a track must have played before we note what the speaker says it is
 
 
 class Engine:
@@ -29,6 +30,8 @@ class Engine:
         self.last_status = Status()
         self.last_error = ""
         self._seen_playing = False
+        self._playing_ident: str | None = None
+        self._last_pos = 0
         self._task: asyncio.Task | None = None
 
     # -- helpers -----------------------------------------------------------
@@ -93,8 +96,22 @@ class Engine:
         elapsed = time.time() - (cur["started_at"] or time.time())
         expected_ident = cur["source_id"] if cur["source"] == "spotify" else None
 
-        if st.state == "playing" and (expected_ident is None or st.ident == expected_ident):
+        player = self.player_for(cur)
+        if player.reports_track_changes and self._seen_playing and st.state == "playing" and not self.paused:
+            if self._playing_ident is None:
+                if elapsed >= SETTLE_SECONDS and st.ident:
+                    self._playing_ident = st.ident
+            elif st.ident and st.ident != self._playing_ident:
+                log.info("speaker moved on to another song; starting the next jukebox track")
+                return True
+            elif st.position_ms + 5000 < self._last_pos:
+                return True  # same title but restarted from the top: a new track
+            self._last_pos = st.position_ms
+            return False
+        if st.state == "playing" and (expected_ident is None or st.ident == expected_ident
+                                      or player.reports_track_changes):
             self._seen_playing = True
+            self._last_pos = st.position_ms
             return False
         if self.paused:
             return False
@@ -118,6 +135,7 @@ class Engine:
             if not nxt:
                 return
             self._seen_playing = False
+            self._playing_ident, self._last_pos = None, 0
             try:
                 await self.player_for(nxt).play(nxt, self.media_url(nxt))
                 self.last_error = ""

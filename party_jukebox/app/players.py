@@ -29,6 +29,9 @@ class Status:
 
 class Player:
     name = "base"
+    # True when status().ident names the song the speaker is actually playing, so the engine can
+    # notice the speaker moving on to something else (e.g. Music Assistant adding its own tracks)
+    reports_track_changes = False
 
     async def play(self, track: dict, url: str | None) -> None: ...
     async def status(self) -> Status: return Status()
@@ -150,6 +153,7 @@ class HomeAssistantPlayer(Player):
         if not (url and token and entity_id):
             raise RuntimeError("this speaker connection needs a Home Assistant media player entity (HA_ENTITY_ID / ha_entity_id)")
         self.url, self.entity = url, entity_id
+        self.last_attrs: dict = {}
         self.http = httpx.AsyncClient(timeout=8, headers={"Authorization": f"Bearer {token}"})
 
     async def _service(self, domain: str, service: str, **data) -> None:
@@ -170,6 +174,7 @@ class HomeAssistantPlayer(Player):
             log.warning("Home Assistant status failed: %s", e)
             return Status()
         attrs = data.get("attributes", {})
+        self.last_attrs = attrs
         pos = float(attrs.get("media_position") or 0)
         state = self.STATES.get(data.get("state", ""), "unknown")
         if state == "playing" and attrs.get("media_position_updated_at"):
@@ -206,6 +211,7 @@ class MusicAssistantPlayer(HomeAssistantPlayer):
     """
 
     name = "music_assistant"
+    reports_track_changes = True
 
     async def play(self, track, url):
         if track["source"] == "spotify":
@@ -220,7 +226,9 @@ class MusicAssistantPlayer(HomeAssistantPlayer):
 
     async def status(self):
         st = await super().status()
-        st.ident = None  # MA reports its own queue ids, not ours
+        # MA's content ids are its own; the title/artist it reports is what we can compare
+        title, artist = self.last_attrs.get("media_title") or "", self.last_attrs.get("media_artist") or ""
+        st.ident = f"{title}|{artist}" if (title or artist) else None
         return st
 
 
