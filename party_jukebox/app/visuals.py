@@ -102,6 +102,8 @@ class Visuals:
             return {"images": [], "video": None}
         info = await self._artist(name)
         video = await self._video(name, title, info.get("id"))
+        log.info("screen pictures for '%s': %d found%s", name, len(info.get("images", [])),
+                 ", plus a music video" if video else "")
         return {"images": info.get("images", []), "video": video}
 
     # -- artist pictures -------------------------------------------------------------
@@ -126,7 +128,7 @@ class Visuals:
                     if url and url not in images:
                         images.append(url)
         except Exception as e:  # noqa: BLE001 - a missing picture must never break the screen
-            log.debug("TheAudioDB lookup failed for %s: %s", name, e)
+            log.warning("couldn't look up pictures of %s on TheAudioDB: %s", name, e)
         if len(images) < 2:
             try:
                 r = await self.http.get(f"{DEEZER}/search/artist", params={"q": name, "limit": 1})
@@ -136,7 +138,7 @@ class Visuals:
                 if url and url not in images:
                     images.append(url)
             except Exception as e:  # noqa: BLE001
-                log.debug("Deezer lookup failed for %s: %s", name, e)
+                log.warning("couldn't look up a picture of %s on Deezer: %s", name, e)
         value = {"id": audiodb_id, "images": images[:MAX_IMAGES]} if (images or audiodb_id) else {}
         self._store(key, value)
         return value

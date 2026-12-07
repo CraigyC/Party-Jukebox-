@@ -502,6 +502,7 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
             "guest_url": base_url(request),
             "pin": s.party_pin,
             "guests": db.one("SELECT COUNT(*) AS n FROM users WHERE banned=0")["n"],
+            "version": __version__,
             **appearance(),
         }
 

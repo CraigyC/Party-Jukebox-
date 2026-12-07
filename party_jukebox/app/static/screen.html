@@ -234,6 +234,9 @@ async function refresh() {
       $("#msg").style.display = "grid"; return;
     }
     data = await r.json(); fetchedAt = Date.now();
+    // the jukebox was updated: load the new screen (this page stays open for hours)
+    if (window.jbVersion && data.version && data.version !== window.jbVersion) { location.reload(); return; }
+    window.jbVersion = data.version;
     $("#msg").style.display = "none";
     render(data);
   } catch { /* keep showing the last state; try again on the next tick */ }

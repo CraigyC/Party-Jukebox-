@@ -381,6 +381,8 @@ async function refresh() {
     const started = Date.now();
     const d = await api("/api/state");
     state.fetchStarted = started;
+    if (state.version && d.version && d.version !== state.version) { location.reload(); return; }  // updated
+    state.version = d.version;
     state.data = d; state.lastFetch = Date.now(); state.me = d.me;
     render(d);
   } catch (e) {
