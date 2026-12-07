@@ -34,8 +34,14 @@ class ServiceError(RuntimeError):
         self.status, self.body = status, body
 
 
+class PlayerBusy(RuntimeError):
+    """The speaker's source can't take another song right now (e.g. Spotify's one stream is in use).
+    Try the same song again shortly instead of giving up on it."""
+
+
 class Player:
     name = "base"
+    start_timeout = 25  # seconds a song may take to start before the engine gives up on it
     # True when status().ident names the song the speaker is actually playing, so the engine can
     # notice the speaker moving on to something else (e.g. Music Assistant adding its own tracks)
     reports_track_changes = False
@@ -222,6 +228,8 @@ class MusicAssistantPlayer(HomeAssistantPlayer):
     """
 
     name = "music_assistant"
+    # MA may wait 15 s for a free Spotify stream and then 30 s for the first audio
+    start_timeout = 60
     reports_track_changes = True
     supports_preload = True
 
@@ -237,6 +245,14 @@ class MusicAssistantPlayer(HomeAssistantPlayer):
         await self._service("music_assistant", "play_media", media_id=media_id, media_type="track",
                             enqueue=enqueue, radio_mode=False, **extra)
 
+    BUSY_MARKERS = ("concurrent source streams", "is already playing on", "timeout waiting for audio",
+                    "source stalled", "no audio for")
+
+    @classmethod
+    def _busy(cls, e: ServiceError) -> bool:
+        body = (e.body or str(e)).lower()
+        return any(m in body for m in cls.BUSY_MARKERS)
+
     @staticmethod
     def _not_found(e: ServiceError) -> bool:
         return e.status in (400, 404, 500) and ("not be found" in e.body or "not found" in e.body.lower()
@@ -249,6 +265,16 @@ class MusicAssistantPlayer(HomeAssistantPlayer):
         await self._send(track, url, "next")
 
     async def _send(self, track, url, enqueue: str):
+        try:
+            await self._send_inner(track, url, enqueue)
+        except ServiceError as e:
+            if self._busy(e):
+                raise PlayerBusy(
+                    "Music Assistant's Spotify is busy: it can only stream one song at a time, and the last one "
+                    "(or the Spotify app on a phone) is still holding it. The jukebox will try again shortly.") from e
+            raise
+
+    async def _send_inner(self, track, url, enqueue: str):
         if track["source"] != "spotify":
             if not url:
                 raise RuntimeError("nothing to play")
@@ -267,8 +293,8 @@ class MusicAssistantPlayer(HomeAssistantPlayer):
                 self._spotify_format = fmt
                 return
             except ServiceError as e:
-                if not self._not_found(e):
-                    raise
+                if self._busy(e) or not self._not_found(e):
+                    raise  # busy isn't "wrong format": trying other names would only wait again
         # last resort: let Music Assistant search its own providers by title and artist
         first_artist = (track.get("artist") or "").split(",")[0].strip()
         try:

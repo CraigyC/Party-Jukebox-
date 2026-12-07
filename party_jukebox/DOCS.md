@@ -118,6 +118,10 @@ Set either to `0` to turn that rule off.
   For Spotify, check the device name, and play something on the WiiM from the Spotify app once.
 * **Guests can't open the page.** Make sure their phones are on the same Wi-Fi as Home Assistant. Check that port 8000
   hasn't been changed on the add-on's Configuration tab, under Network.
+* **"Music Assistant's Spotify is busy" / MA logs "limit of 1 concurrent source streams".** MA's Spotify engine
+  (Soloist) plays one song at a time as your account's only stream. If the Spotify app was playing on a phone, or a
+  song was still finishing, it can't start the next one yet. The jukebox keeps the song at the top of the queue, tries
+  again every 15 seconds, and plays local songs in the meantime. Make sure nothing else plays on that Spotify account.
 * **The page still looks old after an update.** Reload it once. From 1.5 on, the page always checks for a new version.
 * **Someone lost their name** (e.g. they switched phones). On the host page, press 🗑 next to them in the guest list.
   That frees the name.

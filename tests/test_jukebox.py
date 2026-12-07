@@ -546,7 +546,7 @@ def test_spotify_track_that_never_starts_explains_what_spotify_saw(setup, monkey
 
     async def run():
         await engine.tick()
-        clock[0] += engmod.START_TIMEOUT + 1
+        clock[0] += StuckSpotify.start_timeout + 1
         await engine.tick()
 
     aio.run(run())
@@ -938,3 +938,77 @@ def test_spotify_playlist_parsing(tmp_path):
     assert sp.can_read_playlists is False
     db.set_kv("spotify_scope", "user-read-playback-state playlist-read-private")
     assert sp.can_read_playlists is True
+
+
+# ---------------------------------------------------------------- busy Spotify in Music Assistant
+def test_music_assistant_busy_spotify_is_not_treated_as_missing(tmp_path):
+    import asyncio as aio
+    import json
+
+    import httpx
+
+    from app.players import MusicAssistantPlayer, PlayerBusy
+
+    sent = []
+    busy = httpx.Response(500, json={"message": "Spotify has reached its limit of 1 concurrent source streams "
+                                                "after waiting 15 seconds."})
+
+    def handler(req: httpx.Request):
+        sent.append(json.loads(req.content)["media_id"])
+        return busy
+
+    ma = MusicAssistantPlayer("http://supervisor/core", "t", "media_player.kitchen")
+    ma.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    with pytest.raises(PlayerBusy, match="one song at a time"):
+        aio.run(ma.play({"source": "spotify", "source_id": "abc", "title": "Blinding Lights", "artist": "The Weeknd"},
+                        None))
+    assert sent == ["spotify://track/abc"]  # no pointless retries under other names, no search
+
+
+def test_busy_spotify_waits_instead_of_skipping_the_queue(setup, monkeypatch):
+    import asyncio as aio
+
+    from app import engine as engmod
+    from app.players import Player, PlayerBusy, Status
+
+    app, admin, alice, bob = setup
+    engine, db = app.state.engine, app.state.db
+    for i in range(3):
+        db.place(db.run("INSERT INTO tracks(source,source_id,title,added_at) VALUES('spotify',?,?,0)",
+                        f"sp{i}", f"Spotify {i}"), i)
+    local_id = local_ids(alice)[0]
+    alice.post("/api/queue", json={"source": "local", "source_id": local_id})
+    loc = next(t for t in db.queue() if t["source"] == "local")
+    db.place(loc["id"], 3)  # local song last
+
+    class BusyThenFine(Player):
+        busy = 2
+        played: list = []
+
+        async def play(self, track, url):
+            if track["source"] == "spotify" and self.busy:
+                self.busy -= 1
+                raise PlayerBusy("busy")
+            self.played.append(track["title"])
+
+        async def status(self):
+            return Status("playing", 1000, 200000, None)
+
+    p = BusyThenFine()
+    engine.spotify = engine.local = p
+    clock = [1000.0]
+    monkeypatch.setattr(engmod.time, "time", lambda: clock[0])
+
+    async def run():
+        await engine.tick()  # busy: Spotify 0 goes back on top, nothing is dropped
+        assert [t["title"] for t in db.queue()][0] == "Spotify 0" and db.current() is None
+        await engine.tick()  # too soon to ask again
+        assert p.busy == 1
+        clock[0] += engmod.BUSY_RETRY_SECONDS + 1
+        await engine.tick()  # busy again: the local song goes first meanwhile
+        assert db.current()["source"] == "local"
+        q = [t["title"] for t in db.queue()]
+        assert q[:3] == ["Spotify 0", "Spotify 1", "Spotify 2"]
+
+    aio.run(run())
+    assert not db.all("SELECT * FROM tracks WHERE status='error'")

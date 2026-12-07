@@ -8,12 +8,14 @@ from pathlib import Path
 
 from .config import Settings
 from .db import DB
-from .players import DummyPlayer, MusicAssistantPlayer, Player, SpotifyPlayer, Status, make_local_player
+from .players import (DummyPlayer, MusicAssistantPlayer, Player, PlayerBusy, SpotifyPlayer, Status,
+                      make_local_player)
 from .spotify import Spotify
 
 log = logging.getLogger("jukebox.engine")
 
-START_TIMEOUT = 25  # seconds a track may take to start before we give up on it
+BUSY_RETRY_SECONDS = 15  # wait this long before asking a busy source for the same song again
+BUSY_TRIES_BEFORE_LOCAL = 2  # after this many busy answers, play a local song in the meantime
 PRELOAD_SECONDS = 15  # queue the next song on the speaker this long before the current one ends
 SETTLE_SECONDS = 6  # how long a track must have played before we note what the speaker says it is
 
@@ -46,6 +48,9 @@ class Engine:
         self._moved_on = False                  # the speaker itself moved on to its next song
         self._verify_title: str | None = None   # check the speaker really is playing this after a gapless switch
         self._task: asyncio.Task | None = None
+        self._busy_until = 0.0                  # the speaker's source said it's busy: don't ask before this
+        self._busy_count = 0
+        self._failed = False                    # the current track never started
 
     # -- helpers -----------------------------------------------------------
     def player_for(self, track: dict) -> Player:
@@ -91,11 +96,12 @@ class Engine:
         async with self.lock:
             cur = self.db.current()
             if cur is None:
-                if not self.paused:
+                if not self.paused and time.time() >= self._busy_until:
                     await self._start_next()
                 return
             if await self._is_finished(cur):
-                self.db.finish(cur["id"], "played")
+                failed, self._failed = self._failed, False
+                self.db.finish(cur["id"], "error" if failed else "played")
                 moved_on, self._moved_on = self._moved_on, False
                 if moved_on and self._adopt_preloaded():
                     return
@@ -179,13 +185,14 @@ class Engine:
         if self.paused:
             return False
         if not self._seen_playing:
-            if elapsed > START_TIMEOUT:
+            if elapsed > player.start_timeout:
                 hint = f" {st.detail}." if st.detail else ""
                 if cur["source"] == "spotify" and not isinstance(self.spotify, type(self.local)):
                     hint += (" Mixing Spotify and local tracks works best with Speaker connection"
                              " set to music_assistant.")
                 log.warning("track %s never started; skipping.%s", cur["title"], hint)
                 self.last_error = f"'{cur['title']}' didn't start on the speaker.{hint}"
+                self._failed = True
                 return True
             return False
         if expected_ident and st.ident and st.ident != expected_ident:
@@ -207,12 +214,36 @@ class Engine:
             try:
                 await self.player_for(nxt).play(nxt, self.media_url(nxt))
                 self.last_error = ""
+                self._busy_count, self._busy_until = 0, 0.0
                 log.info("now playing: %s - %s", nxt["artist"], nxt["title"])
+                return
+            except PlayerBusy as e:
+                if self._requeue_busy(nxt, str(e)):
+                    continue  # a song from another source moved up: start it now
                 return
             except Exception as e:
                 log.warning("could not play %s: %s", nxt["title"], e)
                 self.last_error = f"Couldn't play '{nxt['title']}': {e}"
                 self.db.finish(nxt["id"], "error")
+
+    def _requeue_busy(self, track: dict, message: str) -> bool:
+        """The source is busy, not broken: put the song back on top and try again shortly.
+        If it stays busy, let a local song (which doesn't need that source) go first."""
+        self.db.run("UPDATE tracks SET status='queued', started_at=NULL WHERE id=?", track["id"])
+        self.db.place(track["id"], 0)
+        self._busy_count += 1
+        self._busy_until = time.time() + BUSY_RETRY_SECONDS
+        self._preloaded_id = None
+        self.last_error = message
+        log.warning("'%s' couldn't start yet (try %d): %s", track["title"], self._busy_count, message)
+        if self._busy_count >= BUSY_TRIES_BEFORE_LOCAL:
+            other = next((t for t in self.db.queue() if t["source"] != track["source"]), None)
+            if other:
+                log.info("playing '%s' while %s is busy", other["title"], track["source"])
+                self.db.place(other["id"], 0)
+                self._busy_until = 0.0
+                return True
+        return False
 
     # -- admin controls ----------------------------------------------------
     async def skip(self) -> None:
