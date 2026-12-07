@@ -912,10 +912,14 @@ def test_spotify_playlist_parsing(tmp_path):
 
     def handler(req: httpx.Request):
         seen.append(req.url.path)
+        if req.url.path == "/v1/me":
+            return httpx.Response(200, json={"id": "craig"})
         if req.url.path == "/v1/me/playlists":
             return httpx.Response(200, json={"items": [
-                {"id": "p1", "name": "Party", "owner": {"display_name": "Craig"}, "items": {"total": 3},
-                 "images": [{"url": "big"}, {"url": "mid"}, {"url": "small"}]}], "next": None})
+                {"id": "p1", "name": "Party", "owner": {"id": "craig", "display_name": "Craig"}, "items": {"total": 3},
+                 "images": [{"url": "big"}, {"url": "mid"}, {"url": "small"}]},
+                {"id": "p2", "name": "Today's Top Hits", "owner": {"id": "spotify", "display_name": "Spotify"},
+                 "tracks": {"total": 50}, "images": []}], "next": None})
         if req.url.path.endswith("/items"):
             return httpx.Response(404, json={})  # older API: only /tracks exists
         track = lambda i: {"id": f"t{i}", "name": f"T{i}", "type": "track", "artists": [{"name": "A"}],  # noqa: E731
@@ -930,7 +934,9 @@ def test_spotify_playlist_parsing(tmp_path):
     sp.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     sp._access_token, sp._expires_at = "tok", float("inf")
     lists = aio.run(sp.playlists())
-    assert lists == [{"id": "p1", "name": "Party", "owner": "Craig", "tracks": 3, "art_url": "mid"}]
+    assert lists == [{"id": "p1", "name": "Party", "owner": "Craig", "readable": True, "tracks": 3, "art_url": "mid"},
+                     {"id": "p2", "name": "Today's Top Hits", "owner": "Spotify", "readable": False, "tracks": 50,
+                      "art_url": ""}]
     assert [t["source_id"] for t in aio.run(sp.playlist_tracks("p1"))] == ["t1", "t3"]
     assert "/v1/playlists/p1/tracks" in seen
     # connections made before playlists were supported need reconnecting

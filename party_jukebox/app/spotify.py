@@ -25,6 +25,7 @@ ACCOUNTS = "https://accounts.spotify.com"
 API = "https://api.spotify.com/v1"
 SCOPES = ("user-read-playback-state user-modify-playback-state user-read-currently-playing "
           "playlist-read-private playlist-read-collaborative")
+COPY_HINT = "In the Spotify app, open the playlist, tap ⋯ → Add to other playlist → New playlist. That copies the songs into a playlist of your own, which the jukebox can read."
 PLAYLIST_LIMIT = 500  # most tracks taken from one playlist
 
 
@@ -173,6 +174,7 @@ class Spotify:
         """The connected account's playlists (its own and the ones it follows)."""
         out: list[dict] = []
         try:
+            me = (await self._call("GET", "/me")).json().get("id", "")
             for offset in range(0, 500, 50):
                 r = await self._call("GET", "/me/playlists", params={"limit": 50, "offset": offset})
                 data = r.json()
@@ -184,6 +186,8 @@ class Spotify:
                     out.append({
                         "id": p["id"], "name": p.get("name") or "Untitled",
                         "owner": (p.get("owner") or {}).get("display_name") or "",
+                        # Spotify only shares the songs of playlists you own or collaborate on
+                        "readable": bool(p.get("collaborative")) or (p.get("owner") or {}).get("id") == me,
                         "tracks": counts.get("total", 0) if isinstance(counts, dict) else 0,
                         "art_url": (images[-2] if len(images) > 1 else images[0])["url"] if images else "",
                     })
@@ -220,7 +224,7 @@ class Spotify:
         except SpotifyError as e:
             if e.status == 403 and "scope" not in str(e).lower():
                 raise SpotifyError("Spotify won't share that playlist's songs with this app. It can only read "
-                                   "playlists you made or collaborate on.", 403) from e
+                                   f"playlists you made or collaborate on. {COPY_HINT}", 403) from e
             raise self._scope_error(e) from e
         return out[:limit]
 

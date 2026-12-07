@@ -57,7 +57,7 @@ Tap **Songs** to pick from one, or **Add all** to add the whole playlist. Each s
 its own, under the normal rules: they count as tracks you've added, so the later ones rank lower. Press ↺ next to your
 name in the guest list to reset your count. Songs already in the queue are skipped.
 If you connected Spotify before version 1.5, press **Disconnect** and then **Connect Spotify** again once, so the
-jukebox is allowed to read your playlists. Spotify only shares the songs of playlists you made or collaborate on.
+jukebox is allowed to read your playlists. Spotify only shares the songs of playlists you made or collaborate on; others are marked *not yours*. To use one, open it in the Spotify app, tap ⋯ → **Add to other playlist** → **New playlist**, and add your copy instead.
 
 ## Searching
 

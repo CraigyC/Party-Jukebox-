@@ -547,9 +547,17 @@ async function loadPlaylists() {
     const lists = await api("/api/spotify/playlists");
     if (state.src !== "playlists") return;
     state.playlists = lists;
-    $("#results").innerHTML = lists.map((p, i) => `<li>${art(p, "sm")}
-      <div class="meta"><div class="t">${esc(p.name)}</div><div class="a">${join(`${p.tracks} songs`, esc(p.owner))}</div></div>
-      <div class="acts"><button data-pl-view="${i}">Songs</button><button class="primary" data-pl-add="${i}">Add all</button></div></li>`).join("")
+    const COPY = "Spotify only lets the jukebox read playlists you made. To use this one, open it in the Spotify app, "
+      + "tap ⋯ → Add to other playlist → New playlist, then add your copy from here.";
+    const row = (p, i) => `<li class="${p.readable === false ? "played" : ""}">${art(p, "sm")}
+      <div class="meta"><div class="t">${esc(p.name)}${p.readable === false ? '<span class="badge played">not yours</span>' : ""}</div>
+      <div class="a">${join(`${p.tracks} songs`, esc(p.owner))}</div></div>
+      <div class="acts">${p.readable === false ? '<button data-pl-how>How to add</button>'
+        : `<button data-pl-view="${i}">Songs</button><button class="primary" data-pl-add="${i}">Add all</button>`}</div></li>`;
+    state.copyHint = COPY;
+    // your own playlists first
+    const order = lists.map((p, i) => [p, i]).sort((a, b) => (a[0].readable === false) - (b[0].readable === false));
+    $("#results").innerHTML = order.map(([p, i]) => row(p, i)).join("")
       || '<p class="muted small">No playlists on this Spotify account.</p>';
   } catch (e) { $("#results").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }
@@ -580,9 +588,10 @@ async function addPlaylist(p, b) {
 }
 
 $("#results").onclick = async (e) => {
-  const pl = e.target.closest("button[data-pl-view], button[data-pl-add], button[data-pl-back], button[data-pl-add-open]");
+  const pl = e.target.closest("button[data-pl-view], button[data-pl-add], button[data-pl-back], button[data-pl-add-open], button[data-pl-how]");
   if (pl) {
-    if (pl.dataset.plView != null) viewPlaylist(state.playlists[+pl.dataset.plView]);
+    if (pl.dataset.plHow != null) alert(state.copyHint);
+    else if (pl.dataset.plView != null) viewPlaylist(state.playlists[+pl.dataset.plView]);
     else if (pl.dataset.plAdd != null) addPlaylist(state.playlists[+pl.dataset.plAdd], pl);
     else if (pl.dataset.plAddOpen != null) addPlaylist(state.openPlaylist, pl).then(() => state.src === "playlists" && viewPlaylist(state.openPlaylist));
     else loadPlaylists();
