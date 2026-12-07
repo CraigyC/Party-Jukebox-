@@ -1097,3 +1097,82 @@ def test_spotify_keeps_playing_on_a_speaker_group(tmp_path):
     devices[1].update(type="Smartphone")
     aio.run(sp.play("t2"))
     assert [c[2] for c in calls if c[1] == "/v1/me/player/play"] == [{"device_id": "office"}]
+
+
+# ---------------------------------------------------------------- now-playing screen: artist pictures & videos
+def _fake_visuals(tmp_path, youtube_key=""):
+    import httpx
+
+    from app.db import DB
+    from app.visuals import Visuals
+
+    calls = []
+
+    def handler(req: httpx.Request):
+        calls.append((req.url.host, req.url.path, dict(req.url.params)))
+        if req.url.path.endswith("/search.php"):
+            if req.url.params["s"] == "Nobody":
+                return httpx.Response(200, json={"artists": None})
+            return httpx.Response(200, json={"artists": [{
+                "idArtist": "111", "strArtist": "Daft Punk",
+                "strArtistFanart": "http://r2.theaudiodb.com/fan1.jpg", "strArtistFanart2": "https://x/fan2.jpg",
+                "strArtistFanart3": None, "strArtistFanart4": "", "strArtistWideThumb": "https://x/wide.jpg",
+                "strArtistThumb": 'https://x/bad".jpg'}]})
+        if req.url.path.endswith("/mvid.php"):
+            return httpx.Response(200, json={"mvids": [
+                {"strTrack": "Get Lucky (Official Video)", "strMusicVid": "http://www.youtube.com/watch?v=5NV6Rdv1a3I"},
+                {"strTrack": "Around the World", "strMusicVid": "https://youtu.be/K0HSD_i2DvA"}]})
+        if req.url.host == "api.deezer.com":
+            return httpx.Response(200, json={"data": [{"name": "Nobody", "picture_xl": "https://d/nobody.jpg"}]})
+        if req.url.host == "www.googleapis.com":
+            return httpx.Response(200, json={"items": [{"id": {"videoId": "abcdefghijk"}}]})
+        return httpx.Response(404)
+
+    v = Visuals(DB(str(tmp_path / "v.db")), True, youtube_key)
+    v.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return v, calls
+
+
+def test_visuals_from_theaudiodb_with_cache(tmp_path):
+    import asyncio as aio
+
+    v, calls = _fake_visuals(tmp_path)
+    got = aio.run(v.for_track("Daft Punk, Pharrell Williams", "Get Lucky - Radio Edit"))
+    # http upgraded to https, empty and unsafe links dropped, widescreen pictures first
+    assert got == {"images": ["https://r2.theaudiodb.com/fan1.jpg", "https://x/fan2.jpg", "https://x/wide.jpg"],
+                   "video": "5NV6Rdv1a3I"}
+    assert calls[0][2] == {"s": "Daft Punk"}  # only the first artist is looked up
+    n = len(calls)
+    assert aio.run(v.for_track("Daft Punk", "Around the World"))["video"] == "K0HSD_i2DvA"
+    assert len(calls) == n  # artist and video list both cached
+    # a song with no listed video, and no YouTube key: no video, and that's remembered
+    assert aio.run(v.for_track("Daft Punk", "Unknown Song"))["video"] is None
+    assert not [c for c in calls if c[0] == "www.googleapis.com"]
+
+
+def test_visuals_fallbacks(tmp_path):
+    import asyncio as aio
+
+    from app.visuals import youtube_id
+
+    v, calls = _fake_visuals(tmp_path, youtube_key="k")
+    got = aio.run(v.for_track("Nobody", "Some Song"))
+    assert got == {"images": ["https://d/nobody.jpg"], "video": "abcdefghijk"}  # Deezer photo, YouTube search
+    got = aio.run(v.for_track("Daft Punk", "Unknown Song"))
+    assert got["video"] == "abcdefghijk"  # found by YouTube search with the host's key
+    assert youtube_id("https://www.youtube.com/embed/K0HSD_i2DvA") == "K0HSD_i2DvA"
+    assert youtube_id("https://evil.example/watch?v=K0HSD_i2DvA") is None
+    v.enabled = False
+    assert aio.run(v.for_track("Daft Punk", "Get Lucky")) == {"images": [], "video": None}
+
+
+def test_screen_visuals_endpoint(setup):
+    app, admin, alice, bob = setup
+    r = alice.post("/api/queue", json={"source": "local", "source_id": local_ids(alice)[0]}).json()
+    assert alice.get("/api/screen/visuals", params={"track": r["id"]}).status_code == 403  # guests need the key
+    key = admin.get("/api/state").json()["screen_url"].split("key=")[1]
+    app.state.visuals.enabled = False  # no lookups online from the tests
+    with TestClient(app) as tablet:
+        got = tablet.get("/api/screen/visuals", params={"track": r["id"], "key": key})
+        assert got.status_code == 200 and set(got.json()) == {"images", "video", "enabled"}
+        assert tablet.get("/api/screen/visuals", params={"track": 9999, "key": key}).status_code == 404

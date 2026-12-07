@@ -66,3 +66,14 @@ configuration:
       Music Assistant only. Hands the next song to Music Assistant 15 seconds before the current one ends, so
       there's no gap. Turn this off if songs fail or repeat at the changeover (Spotify through Music Assistant can
       only stream one song at a time).
+  screen_visuals:
+    name: Artist pictures and videos on the screen
+    description: >-
+      The now-playing screen fades in pictures of the artist (from TheAudioDB and Deezer) and, where one is
+      listed, the song's music video (muted, from YouTube) during each song. Artist names and song titles are
+      sent to those services.
+  youtube_api_key:
+    name: YouTube API key (optional)
+    description: >-
+      Lets the screen find a music video when TheAudioDB doesn't list one. Create a free key in the Google Cloud
+      console (YouTube Data API v3). Each new song uses one search; results are remembered.

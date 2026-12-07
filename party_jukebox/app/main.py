@@ -22,6 +22,7 @@ from .config import Settings, load_settings
 from .db import DB
 from .engine import Engine
 from .spotify import Spotify, SpotifyError
+from .visuals import Visuals
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("jukebox")
@@ -81,6 +82,7 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
     spotify = Spotify(s, db)
     engine = Engine(s, db, spotify)
     art = ArtFinder(db, s.music_dir, s.fetch_online_art, spotify)
+    visuals = Visuals(db, s.screen_visuals, s.youtube_api_key)
     # private link for the now-playing screen (tablet/TV), so it needs no login
     screen_key = db.get_kv("screen_key") or secrets.token_urlsafe(12)
     db.set_kv("screen_key", screen_key)
@@ -112,6 +114,7 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
     app = FastAPI(title="Party Jukebox", lifespan=lifespan)
     app.add_middleware(SessionMiddleware, secret_key=s.secret_key, max_age=60 * 60 * 24 * 30, same_site="lax")
     app.state.db, app.state.engine, app.state.spotify, app.state.settings = db, engine, spotify, s
+    app.state.visuals = visuals
 
     # -- auth helpers ------------------------------------------------------
     def current_user(request: Request) -> dict:
@@ -501,6 +504,17 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
             "guests": db.one("SELECT COUNT(*) AS n FROM users WHERE banned=0")["n"],
             **appearance(),
         }
+
+    @app.get("/api/screen/visuals")
+    async def screen_visuals(request: Request, track: int, key: str = ""):
+        """Artist pictures and a music video for a song in the queue, for the now-playing screen."""
+        if not screen_allowed(request, key):
+            raise HTTPException(403)
+        t = db.track(track)
+        if not t:
+            raise HTTPException(404)
+        found = await visuals.for_track(t["artist"], t["title"])
+        return {**found, "enabled": s.screen_visuals}
 
     # -- name and theme ----------------------------------------------------------
     @app.post("/api/admin/appearance")

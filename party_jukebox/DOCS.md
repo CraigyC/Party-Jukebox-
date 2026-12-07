@@ -65,6 +65,16 @@ Guests search **All** (Spotify and the local library together), or just **Spotif
 The **Match** buttons narrow a search to song names, artists or albums. Results show 💿 Local or Spotify, plus
 "played 20 min ago" for songs that have already played.
 
+## Artist pictures and music videos on the screen
+
+During each song the now-playing screen fades in pictures of the artist and, where one is listed, the song's music
+video (muted, started at the same point as the song). From 15 seconds in, each one shows for about 18 seconds and
+then gives way to the normal screen for 12; with 20 seconds of the song left they fade away so everyone can see
+what's next. Pictures come from TheAudioDB (community "fanart") and Deezer; video links from TheAudioDB.
+Not every artist has pictures, and some videos aren't allowed to play outside YouTube: those are skipped.
+For more videos, add a **YouTube API key** in the options. Turn the whole thing off with
+**Artist pictures and videos on the screen**. The tablet needs internet access for these.
+
 ## Name and theme
 
 Under *Host controls* → **Name & theme**, rename the jukebox (shown in the header and on the now-playing screen)

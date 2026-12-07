@@ -82,6 +82,26 @@
   .join .pin { margin-top: 1.4vmin; font-size: max(14px, 2.2vmin); }
   .join .pin span { font-weight: 800; letter-spacing: .15em; font-size: 1.3em; }
 
+  /* artist pictures / music video that fade in over the screen during a song */
+  #visual { position: fixed; inset: 0; z-index: 5; opacity: 0; pointer-events: none; background: #000;
+    transition: opacity 3s ease-in-out; }
+  #visual.on { opacity: 1; }
+  #visual.outro { transition-duration: 7s; }  /* the slow fade back before the song ends */
+  #visual .slide { position: absolute; inset: 0; background: center 25% / cover no-repeat; opacity: 0; transition: opacity 2.5s; }
+  #visual .slide.show { opacity: 1; animation: drift 24s ease-out both; }
+  @keyframes drift { from { transform: scale(1.02) translate(0, 0); } to { transform: scale(1.12) translate(-1.5%, -1%); } }
+  #visual .yt { position: absolute; inset: 0; opacity: 0; transition: opacity 2.5s; }
+  #visual .yt.show { opacity: 1; }
+  #visual .yt iframe { position: absolute; top: 50%; left: 50%; width: max(100vw, 177.78vh); height: max(100vh, 56.25vw);
+    transform: translate(-50%, -50%); border: 0; pointer-events: none; }
+  #visual::after { content: ""; position: absolute; inset: auto 0 0 0; height: 32vh;
+    background: linear-gradient(transparent, rgba(0, 0, 0, .75)); }
+  #visual .cap { position: absolute; left: 5vmin; right: 5vmin; bottom: 4.5vmin; z-index: 1; text-shadow: 0 .3vmin 2vmin #000; }
+  #visual .cap .t { font-family: var(--head-font); font-weight: 800; font-size: clamp(22px, 5vmin, 72px); line-height: 1.05;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #visual .cap .a { color: rgba(255, 255, 255, .8); font-size: clamp(16px, 2.8vmin, 40px); margin-top: .8vmin; }
+  @media (prefers-reduced-motion: reduce) { #visual .slide.show { animation: none; } }
+
   #msg { position: fixed; inset: 0; display: none; place-items: center; text-align: center; padding: 24px; font-size: 20px; background: var(--bg); }
   #hint { position: fixed; top: 1.5vmin; right: 2vmin; font-size: 12px; color: var(--muted); opacity: .0; transition: opacity .4s; }
   body:hover #hint { opacity: .8; }
@@ -124,6 +144,11 @@
       <div><b>Scan to add songs</b><div class="url" id="url"></div><div class="pin" id="pin"></div></div>
     </div>
   </div>
+</div>
+<div id="visual" aria-hidden="true">
+  <div class="slide"></div><div class="slide"></div>
+  <div class="yt"></div>
+  <div class="cap"><div class="t" id="v-title"></div><div class="a" id="v-artist"></div></div>
 </div>
 <div id="hint">Tap for full screen</div>
 <div id="msg"></div>
@@ -193,9 +218,10 @@ function render(d) {
 
 function progress() {
   const np = data && data.now_playing;
-  if (!np) { $("#bar").style.width = "0"; $("#pos").textContent = "0:00"; return; }
+  if (!np) { $("#bar").style.width = "0"; $("#pos").textContent = "0:00"; visualTick(null, 0); return; }
   const extra = data.paused ? 0 : Date.now() - fetchedAt;
   const pos = Math.min(np.duration_ms || 0, (np.position_ms || 0) + extra);
+  visualTick(np, pos);
   $("#pos").textContent = fmt(pos);
   $("#bar").style.width = np.duration_ms ? `${(pos / np.duration_ms) * 100}%` : "0";
 }
@@ -222,6 +248,111 @@ document.addEventListener("click", () => {
 async function stayAwake() { try { if ("wakeLock" in navigator) await navigator.wakeLock.request("screen"); } catch {} }
 document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && stayAwake());
 stayAwake();
+
+/* ---------------- artist pictures & music videos ----------------
+   15 s into a song they start fading in and out (about 18 s shown, 12 s of the normal screen),
+   and with 20 s to go they fade slowly away, back to the normal screen. */
+const INTRO = 15000, SHOW = 18000, GAP = 12000, OUTRO = 20000;
+let vis = { track: null, ready: [], video: null, videoBad: false, cycle: -1, on: false, slide: 0 };
+
+function loadVisuals(np) {
+  if (!np || np.id === vis.track) return;
+  hideVideo();
+  vis = { track: np.id, ready: [], video: null, videoBad: false, cycle: -1, on: false, slide: 0 };
+  const forTrack = np.id;
+  fetch(`/api/screen/visuals?track=${np.id}&key=${encodeURIComponent(key)}`, { credentials: "same-origin" })
+    .then((r) => (r.ok ? r.json() : null)).then((v) => {
+      if (!v || vis.track !== forTrack) return;
+      vis.video = v.video || null;
+      // only use pictures that actually load, and that are big enough to fill a screen
+      for (const url of v.images || []) {
+        const img = new Image();
+        img.onload = () => { if (vis.track === forTrack && img.naturalWidth >= 500) vis.ready.push(url); };
+        img.src = url;
+      }
+    }).catch(() => {});
+}
+
+function visualTick(np, pos) {
+  const box = $("#visual");
+  loadVisuals(np);
+  const dur = np ? np.duration_ms || 0 : 0;
+  const left = dur - pos;
+  const items = (vis.video && !vis.videoBad ? 1 : 0) + vis.ready.length;
+  let show = false, cycle = -1;
+  if (np && !data.paused && items && dur > INTRO + SHOW + OUTRO && pos >= INTRO && left > OUTRO) {
+    cycle = Math.floor((pos - INTRO) / (SHOW + GAP));
+    show = (pos - INTRO) % (SHOW + GAP) < SHOW;
+  }
+  box.classList.toggle("outro", !!np && left <= OUTRO + 1000);
+  if (show && cycle !== vis.cycle) {
+    vis.cycle = cycle;
+    $("#v-title").textContent = np.title;
+    $("#v-artist").textContent = np.artist;
+    const useVideo = vis.video && !vis.videoBad && cycle % (vis.ready.length + 1) === 0;
+    if (useVideo) showVideo(vis.video, pos); else { hideVideo(); showImage(vis.ready[cycle % vis.ready.length]); }
+  }
+  if (show !== vis.on) {
+    vis.on = show;
+    box.classList.toggle("on", show);
+    if (!show) setTimeout(() => { if (!vis.on) hideVideo(); }, 7500);  // after the fade
+  }
+}
+
+function showImage(url) {
+  if (!url) return;
+  const slides = document.querySelectorAll("#visual .slide");
+  vis.slide = 1 - vis.slide;
+  const next = slides[vis.slide], prev = slides[1 - vis.slide];
+  next.style.backgroundImage = `url("${url.replace(/["\\]/g, "")}")`;
+  next.classList.remove("show"); void next.offsetWidth;  // restart the slow drift
+  next.classList.add("show"); prev.classList.remove("show");
+}
+
+/* muted music video, started where the song is; skipped if YouTube won't play it here */
+let ytApi = null;
+function youTube() {
+  if (!ytApi) ytApi = new Promise((resolve, reject) => {
+    window.onYouTubeIframeAPIReady = () => resolve(window.YT);
+    const sc = document.createElement("script");
+    sc.src = "https://www.youtube.com/iframe_api"; sc.onerror = reject;
+    document.head.appendChild(sc);
+    setTimeout(() => reject(new Error("YouTube didn't load")), 8000);
+  });
+  return ytApi;
+}
+let ytPlayer = null;
+function showVideo(id, pos) {
+  const wrap = $("#visual .yt");
+  const giveUp = () => { vis.videoBad = true; hideVideo(); if (vis.ready.length) showImage(vis.ready[0]); };
+  youTube().then((YT) => {
+    hideVideo();
+    wrap.innerHTML = '<div id="ytp"></div>';
+    const started = setTimeout(giveUp, 9000);
+    ytPlayer = new YT.Player("ytp", {
+      host: "https://www.youtube-nocookie.com", videoId: id,
+      playerVars: { autoplay: 1, mute: 1, controls: 0, disablekb: 1, fs: 0, rel: 0, playsinline: 1,
+                    iv_load_policy: 3, modestbranding: 1, start: Math.floor(pos / 1000) },
+      events: {
+        onReady: (e) => { e.target.mute(); e.target.playVideo(); },
+        onStateChange: (e) => {
+          if (e.data === YT.PlayerState.PLAYING) {
+            clearTimeout(started); wrap.classList.add("show");
+            document.querySelectorAll("#visual .slide").forEach((x) => x.classList.remove("show"));
+          }
+        },
+        onError: () => { clearTimeout(started); giveUp(); },  // e.g. the owner doesn't allow embedding
+      },
+    });
+  }).catch(giveUp);
+}
+function hideVideo() {
+  const wrap = $("#visual .yt");
+  wrap.classList.remove("show");
+  try { if (ytPlayer) ytPlayer.destroy(); } catch {}
+  ytPlayer = null;
+  wrap.innerHTML = "";
+}
 
 refresh();
 setInterval(refresh, 3000);
