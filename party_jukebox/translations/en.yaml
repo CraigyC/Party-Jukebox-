@@ -9,7 +9,8 @@ configuration:
     name: Speaker connection
     description: >-
       music_assistant = recommended if you mix Spotify and local music; everything goes through
-      Music Assistant as one stream (set its WiiM entity below). homeassistant = play local files through
+      Music Assistant as one stream (set its WiiM entity below). spotify_connect = Spotify only, played straight
+      on the WiiM with Spotify Connect (local music is hidden). homeassistant = play local files through
       a Home Assistant media player and Spotify via Spotify Connect. wiim = talk to the WiiM directly
       (set its IP below). dummy = no speaker, for testing.
   ha_entity_id:

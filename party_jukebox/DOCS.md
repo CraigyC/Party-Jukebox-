@@ -101,6 +101,14 @@ The jukebox still handles guests, fairness and the queue, then hands each track 
 The jukebox's own **Connect Spotify** is still needed: guests' Spotify searches go through it.
 The device picker isn't needed in this mode, because Music Assistant chooses the speaker.
 
+## Spotify only, straight to the WiiM (no Music Assistant)
+
+Set **Speaker connection** to `spotify_connect` and restart. Spotify then plays directly on the WiiM with Spotify
+Connect, like choosing it from the Spotify app, and Music Assistant isn't involved. Local music is hidden from
+guests and the music folder isn't scanned, so the WiiM never has to switch between sources. Any local songs still in
+the queue are skipped. **Media player entity** isn't needed, but set **Spotify device name** (or pick the WiiM under
+**Show Spotify devices** on the host page). Gapless playback doesn't apply in this mode.
+
 ## How the fairness works
 
 * **Importance.** Each guest's 1st track counts 100%. Their 2nd counts 50%, 3rd 33%, 4th 25%, and so on.

@@ -101,9 +101,10 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
                  f" ({s.ha_entity_id})" if s.ha_entity_id else "", s.music_dir)
         if start_engine:
             # scan in the background: a big (or slow, network-mounted) library mustn't block startup
-            app.state.scan_task = asyncio.create_task(run_scan())
+            if s.local_enabled:
+                app.state.scan_task = asyncio.create_task(run_scan())
             engine.start()
-        else:
+        elif s.local_enabled:
             await run_scan()
         yield
         await engine.stop()
@@ -228,7 +229,9 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
             "history": [public_track(t) for t in db.history(10)],
             "paused": engine.paused,
             "error": engine.last_error if user["is_admin"] else "",
-            "sources": {"spotify": spotify.connected, "local": bool(db.one("SELECT 1 FROM library LIMIT 1"))},
+            "sources": {"spotify": spotify.connected,
+                        "local": s.local_enabled and bool(db.one("SELECT 1 FROM library LIMIT 1"))},
+            "local_enabled": s.local_enabled,
             "library": {"scanning": library.progress["running"], "tracks": library.progress["tracks"],
                         "files_seen": library.progress["files_seen"]},
             "version": __version__,
@@ -261,6 +264,8 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
     async def search(q: str = "", source: str = "all", field: str = "all", user: dict = Depends(current_user)):
         if field not in library.SEARCH_FIELDS:
             field = "all"
+        if not s.local_enabled:
+            source = "spotify"  # local music is hidden in this mode
         if source == "local":
             return mark_played(local_rows(q, field))
         if source == "spotify":
@@ -321,6 +326,8 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
     @app.post("/api/queue")
     async def add_track(body: AddIn, user: dict = Depends(current_user)):
         if body.source == "local":
+            if not s.local_enabled:
+                raise HTTPException(400, "Local music is off: this jukebox plays Spotify only")
             row = db.one("SELECT * FROM library WHERE id=?", body.source_id)
             if not row:
                 raise HTTPException(404, "Track not found in the local library")
@@ -435,6 +442,8 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
 
     @app.post("/api/admin/rescan")
     async def rescan(_: dict = Depends(admin_user)):
+        if not s.local_enabled:
+            raise HTTPException(400, "Local music is off in spotify_connect mode")
         if library.progress["running"]:
             return {"started": False, "scanning": True}
         app.state.scan_task = asyncio.create_task(run_scan())

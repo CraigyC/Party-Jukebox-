@@ -1040,3 +1040,37 @@ def test_gapless_can_be_turned_off(setup, monkeypatch):
         assert ma.played == order[:2]
 
     aio.run(run())
+
+
+# ---------------------------------------------------------------- Spotify-only (spotify_connect) mode
+def test_spotify_connect_mode_hides_local_music(tmp_path):
+    import asyncio as aio
+
+    from app.players import SpotifyPlayer
+
+    music = tmp_path / "music"
+    make_wav(music / "A" / "Local Song.wav")
+    s = Settings(admin_password="pw", db_path=str(tmp_path / "j.db"), music_dir=str(music), player="spotify_connect")
+    app = create_app(s, start_engine=False)
+    engine, db = app.state.engine, app.state.db
+    assert isinstance(engine.spotify, SpotifyPlayer) and engine.local is engine.spotify
+    with TestClient(app) as c:
+        c.post("/api/login", json={"name": "Host", "admin_password": "pw"})
+        st = c.get("/api/state").json()
+        assert st["local_enabled"] is False and st["sources"]["local"] is False
+        assert db.one("SELECT COUNT(*) AS n FROM library")["n"] == 0   # the folder isn't scanned
+        assert c.get("/api/search", params={"source": "local"}).json() == []  # treated as a Spotify search
+        assert c.post("/api/queue", json={"source": "local", "source_id": "x"}).status_code == 400
+        assert c.post("/api/admin/rescan").status_code == 400
+
+    # a local song left in the queue from before is skipped, not sent to Spotify
+    tid = db.run("INSERT INTO tracks(source,source_id,title,added_at) VALUES('local','x','Old Local',0)")
+    db.place(tid, 0)
+    played = []
+
+    async def fake_play(track, url):
+        played.append(track["title"])
+
+    engine.spotify.play = fake_play
+    aio.run(engine.tick())
+    assert played == [] and db.track(tid)["status"] == "skipped"

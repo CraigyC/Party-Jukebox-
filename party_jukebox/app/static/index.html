@@ -178,9 +178,9 @@
 
   <h2>Add a track</h2>
   <div class="tabs" id="tabs">
-    <button data-src="all" class="on">All</button>
+    <button data-src="all" class="on local-only">All</button>
     <button data-src="spotify">Spotify</button>
-    <button data-src="local">Local</button>
+    <button data-src="local" class="local-only">Local</button>
     <button data-src="playlists" class="admin-only hidden" title="Your Spotify playlists">Playlists</button>
   </div>
   <div id="search-box">
@@ -259,8 +259,8 @@
         </div>
       </div>
       <div class="row">
-        <span class="badge" id="lib-status"></span>
-        <button id="rescan">Rescan local library</button>
+        <span class="badge local-only" id="lib-status"></span>
+        <button id="rescan" class="local-only">Rescan local library</button>
         <button id="clear">Clear queue</button>
       </div>
       <div>
@@ -397,8 +397,21 @@ function animateProgress() {
   $("#np-bar").style.width = np.duration_ms ? `${(pos / np.duration_ms) * 100}%` : "0";
 }
 
+function setLocalEnabled(on) {
+  if (state.localEnabled === on) return;
+  state.localEnabled = on;
+  document.querySelectorAll(".local-only").forEach((el) => el.classList.toggle("hidden", !on));
+  if (!on && (state.src === "all" || state.src === "local")) {
+    // Spotify-only jukebox: the Spotify tab is the one to search
+    state.src = "spotify";
+    document.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("on", x.dataset.src === "spotify"));
+    $("#results").innerHTML = "";
+  }
+}
+
 function render(d) {
   const me = d.me;
+  setLocalEnabled(d.local_enabled !== false);
   applyLook(d, state.fetchStarted);
   $("#who").textContent = me.name + (me.is_admin ? " (host)" : "");
   $("#s-added").textContent = me.tracks_added;
@@ -429,7 +442,8 @@ function render(d) {
     note.textContent = "Spotify isn't connected, so this only searches the local library.";
     note.classList.remove("hidden");
   } else if (state.src === "spotify" && !d.sources.spotify) {
-    note.textContent = d.spotify_configured ? "Spotify isn't connected yet - ask the host." : "Spotify isn't set up on this jukebox. Try the local library.";
+    note.textContent = d.spotify_configured ? "Spotify isn't connected yet - ask the host."
+      : d.local_enabled === false ? "Spotify isn't set up on this jukebox yet - ask the host." : "Spotify isn't set up on this jukebox. Try the local library.";
     note.classList.remove("hidden");
   } else if (state.src !== "spotify" && d.library.scanning) {
     note.textContent = `Scanning the music library… ${d.library.tracks} tracks found so far. Search again in a moment for more.`;
@@ -476,7 +490,8 @@ function render(d) {
   $("#history").innerHTML = d.history.map((t, i) => `<li class="played">${art(t, "sm")}
     <div class="meta"><div class="t">${esc(t.title)}${t.status !== "played" ? `<span class="badge">${t.status}</span>` : ""}</div>
     <div class="a">${join(esc(t.artist), esc(t.added_by_name || "someone"), t.finished_at ? ago(t.finished_at) : "")}</div></div>
-    <div class="acts">${inQueue.has(`${t.source}:${t.source_id}`) ? '<span class="badge">in queue</span>'
+    <div class="acts">${t.source === "local" && d.local_enabled === false ? ""
+      : inQueue.has(`${t.source}:${t.source_id}`) ? '<span class="badge">in queue</span>'
       : `<button class="icon" title="Play it again (goes near the back of the queue)" data-again="${i}">＋</button>`}</div></li>`).join("")
     || '<p class="muted small">Nothing yet.</p>';
   if (d.screen_url && !state.qrLoaded) {

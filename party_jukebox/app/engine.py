@@ -33,7 +33,10 @@ class Engine:
     def __init__(self, settings: Settings, db: DB, spotify: Spotify):
         self.s, self.db = settings, db
         self.local = make_local_player(settings)
-        if isinstance(self.local, (DummyPlayer, MusicAssistantPlayer)):
+        if not settings.local_enabled:
+            self.spotify = SpotifyPlayer(spotify)
+            self.local = self.spotify  # volume etc. go to Spotify; local songs are refused below
+        elif isinstance(self.local, (DummyPlayer, MusicAssistantPlayer)):
             self.spotify = self.local  # one player for every source
         else:
             self.spotify = SpotifyPlayer(spotify)
@@ -187,7 +190,8 @@ class Engine:
         if not self._seen_playing:
             if elapsed > player.start_timeout:
                 hint = f" {st.detail}." if st.detail else ""
-                if cur["source"] == "spotify" and not isinstance(self.spotify, type(self.local)):
+                if (cur["source"] == "spotify" and self.s.local_enabled
+                        and not isinstance(self.spotify, type(self.local))):
                     hint += (" Mixing Spotify and local tracks works best with Speaker connection"
                              " set to music_assistant.")
                 log.warning("track %s never started; skipping.%s", cur["title"], hint)
@@ -211,6 +215,10 @@ class Engine:
             self._seen_playing = False
             self._playing_ident, self._last_pos = None, 0
             self._preloaded_id, self._verify_title, self._moved_on = None, None, False
+            if nxt["source"] == "local" and not self.s.local_enabled:
+                self.last_error = f"Skipped '{nxt['title']}': local music is off while Spotify plays directly."
+                self.db.finish(nxt["id"], "skipped")
+                continue
             try:
                 await self.player_for(nxt).play(nxt, self.media_url(nxt))
                 self.last_error = ""

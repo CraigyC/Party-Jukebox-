@@ -107,6 +107,11 @@ class Settings:
 
     # --- playback for local files: wiim | homeassistant | dummy ---
     player: str = "dummy"
+
+    @property
+    def local_enabled(self) -> bool:
+        """spotify_connect plays only Spotify, so the speaker never has to switch inputs."""
+        return self.player != "spotify_connect"
     wiim_host: str = ""
     ha_url: str = ""
     ha_token: str = ""
