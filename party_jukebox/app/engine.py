@@ -113,7 +113,7 @@ class Engine:
         """Near the end of a song, queue the next one on the speaker so there's no gap."""
         player = self.player_for(cur)
         st = self.last_status
-        if (not player.supports_preload or self.paused or self._preloaded_id is not None
+        if (not self.s.gapless_playback or not player.supports_preload or self.paused or self._preloaded_id is not None
                 or not self._seen_playing or st.state != "playing"):
             return
         duration = st.duration_ms or cur["duration_ms"]

@@ -1018,3 +1018,25 @@ def test_busy_spotify_waits_instead_of_skipping_the_queue(setup, monkeypatch):
 
     aio.run(run())
     assert not db.all("SELECT * FROM tracks WHERE status='error'")
+
+
+def test_gapless_can_be_turned_off(setup, monkeypatch):
+    import asyncio as aio
+
+    from app.players import Status
+
+    app, engine, ma, clock = _gapless_setup(setup, monkeypatch)
+    engine.s.gapless_playback = False
+    order = [t["title"] for t in app.state.db.queue()]
+
+    async def run():
+        await engine.tick()
+        clock[0] += 190
+        ma.now = Status("playing", 195_000, 200_000, f"{order[0]}|A")
+        await engine.tick()
+        assert ma.preloaded == []                 # nothing handed over early
+        ma.now = Status("stopped")
+        await engine.tick()                       # the song ended: the next one starts the normal way
+        assert ma.played == order[:2]
+
+    aio.run(run())

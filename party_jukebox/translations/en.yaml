@@ -59,3 +59,9 @@ configuration:
     description: >-
       For local files with no cover image of their own, look the album up on Spotify (if connected)
       or the iTunes search service. Only artist and album names are sent.
+  gapless_playback:
+    name: Gapless playback
+    description: >-
+      Music Assistant only. Hands the next song to Music Assistant 15 seconds before the current one ends, so
+      there's no gap. Turn this off if songs fail or repeat at the changeover (Spotify through Music Assistant can
+      only stream one song at a time).

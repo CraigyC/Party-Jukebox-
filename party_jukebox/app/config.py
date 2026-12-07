@@ -103,6 +103,7 @@ class Settings:
     replay_importance: float = 0.1
     # look up album art online for local files that have none of their own
     fetch_online_art: bool = True
+    gapless_playback: bool = True
 
     # --- playback for local files: wiim | homeassistant | dummy ---
     player: str = "dummy"
@@ -139,6 +140,7 @@ def load_settings() -> Settings:
         play_next_decay=_float("PLAY_NEXT_DECAY", 1.0),
         replay_importance=_float("REPLAY_IMPORTANCE", 0.1),
         fetch_online_art=_env("FETCH_ONLINE_ART", "true").lower() not in ("0", "false", "no", "off"),
+        gapless_playback=_env("GAPLESS_PLAYBACK", "true").lower() not in ("0", "false", "no", "off"),
         player=_env("PLAYER", "dummy").lower(),
         wiim_host=_env("WIIM_HOST"),
         ha_url=_env("HA_URL").rstrip("/"),

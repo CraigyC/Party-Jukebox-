@@ -122,6 +122,9 @@ Set either to `0` to turn that rule off.
   (Soloist) plays one song at a time as your account's only stream. If the Spotify app was playing on a phone, or a
   song was still finishing, it can't start the next one yet. The jukebox keeps the song at the top of the queue, tries
   again every 15 seconds, and plays local songs in the meantime. Make sure nothing else plays on that Spotify account.
+* **Songs fail or repeat at the changeover with Music Assistant.** Turn off **Gapless playback** in the add-on
+  options and restart the add-on. The next song is then only sent once the current one has finished, which
+  leaves a second or two of silence but avoids asking Spotify for two songs at once.
 * **The page still looks old after an update.** Reload it once. From 1.5 on, the page always checks for a new version.
 * **Someone lost their name** (e.g. they switched phones). On the host page, press 🗑 next to them in the guest list.
   That frees the name.
