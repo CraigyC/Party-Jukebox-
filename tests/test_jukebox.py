@@ -424,6 +424,7 @@ def test_host_can_choose_the_spotify_device(tmp_path, monkeypatch):
         assert host.post("/api/admin/spotify-device", json={"id": "dev-b"}).status_code == 200
         assert [d["chosen"] for d in host.get("/api/admin/spotify-devices").json()] == [False, True]
 
+    devices[1]["is_active"] = False  # nothing playing yet, so the chosen speaker is named
     sp._device_id = None  # choice must survive a restart: it's read back from the database
     aio.run(sp.play("t1"))
     assert ("PUT", "/me/player/play", "dev-b") in played
@@ -1074,3 +1075,25 @@ def test_spotify_connect_mode_hides_local_music(tmp_path):
     engine.spotify.play = fake_play
     aio.run(engine.tick())
     assert played == [] and db.track(tid)["status"] == "skipped"
+
+
+def test_spotify_keeps_playing_on_a_speaker_group(tmp_path):
+    """A WiiM group shows up in Spotify as its main speaker. Sending the next song to one particular
+    WiiM (the chosen one) would pull it out of the group, so keep playing where the music already is."""
+    import asyncio as aio
+
+    devices = [{"id": "office", "name": "Office", "type": "Speaker", "is_active": False},
+               {"id": "kitchen", "name": "Kitchen", "type": "Speaker", "is_active": True}]
+    sp, calls = _fake_spotify(tmp_path, devices, play_404_first=False)
+    sp.choose_device("office")
+    aio.run(sp.play("t1"))
+    play = [c for c in calls if c[1] == "/v1/me/player/play"]
+    assert play == [("PUT", "/v1/me/player/play", {})]            # no device named: stays on the group
+    assert all("device_id" not in c[2] for c in calls if c[1] in ("/v1/me/player/repeat", "/v1/me/player/shuffle"))
+    assert not [c for c in calls if c[1] == "/v1/me/player" and c[0] == "PUT"]  # no transfer
+
+    # a phone that happens to be active doesn't count: the chosen speaker is used
+    calls.clear()
+    devices[1].update(type="Smartphone")
+    aio.run(sp.play("t2"))
+    assert [c[2] for c in calls if c[1] == "/v1/me/player/play"] == [{"device_id": "office"}]

@@ -43,6 +43,8 @@ class Spotify:
         self._access_token: str | None = None
         self._expires_at = 0.0
         self._device_id: str | None = None
+        self._last_target: str | None = None  # the device the last song was sent to
+        self._target_active = False  # it's the device Spotify is already playing on
 
     # -- auth --------------------------------------------------------------
     @property
@@ -260,14 +262,35 @@ class Spotify:
         self.db.set_kv("spotify_device_id", device_id)
         self._device_id = device_id
 
-    async def _device(self) -> str:
+    # kinds of Spotify device that are speakers (not someone's phone, laptop or car)
+    SPEAKER_TYPES = ("speaker", "avr", "stb", "castaudio", "audiodongle")
+
+    async def _target(self) -> str:
+        """Where to play the next song. If a speaker is already playing (for example a WiiM group,
+        which Spotify shows as its main speaker), keep going there: sending the song to one particular
+        WiiM would pull it out of the group."""
+        try:
+            devices = await self.devices()
+        except SpotifyError:
+            devices = []
+        active = next((d for d in devices if d.get("is_active")), None)
+        self._target_active = False
+        if active and (active.get("type") or "").lower() in self.SPEAKER_TYPES and active.get("id"):
+            if active["id"] != self._last_target:
+                log.info("Spotify is already playing on '%s'; playing the next song there", active.get("name"))
+            self._target_active = True
+            return active["id"]
+        return await self._device(devices)
+
+    async def _device(self, devices: list[dict] | None = None) -> str:
         if self._device_id:
             return self._device_id
         chosen = self.db.get_kv("spotify_device_id")
         if chosen:
             self._device_id = chosen
             return chosen
-        devices = await self.devices()
+        if devices is None:
+            devices = await self.devices()
         dev = self.pick_device(devices, self.s.spotify_device_name)
         if dev:
             log.info("playing Spotify on '%s'", dev.get("name"))
@@ -293,9 +316,12 @@ class Spotify:
     async def play(self, track_id: str) -> None:
         body = {"uris": [f"spotify:track:{track_id}"]}
         try:
-            device = await self._device()
+            device = await self._target()
+            self._last_target = device
             try:
-                await self._call("PUT", "/me/player/play", params={"device_id": device}, json=body)
+                # already playing there: don't name a device, which could reset a speaker group
+                where = {} if self._target_active else {"device_id": device}
+                await self._call("PUT", "/me/player/play", params=where, json=body)
             except SpotifyError as e:
                 if e.status != 404:
                     raise
@@ -310,9 +336,10 @@ class Spotify:
                     "from the Spotify app, then try again (or pick it again under 'Show Spotify devices').", 404) from e
             raise
         # don't let Spotify wander off into autoplay/shuffle after our single track
+        where = {} if self._target_active else {"device_id": device}
         for path, value in (("/me/player/repeat", "off"), ("/me/player/shuffle", "false")):
             try:
-                await self._call("PUT", path, params={"state": value, "device_id": device})
+                await self._call("PUT", path, params={"state": value, **where})
             except SpotifyError:
                 pass
 

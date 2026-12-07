@@ -109,6 +109,10 @@ guests and the music folder isn't scanned, so the WiiM never has to switch betwe
 the queue are skipped. **Media player entity** isn't needed, but set **Spotify device name** (or pick the WiiM under
 **Show Spotify devices** on the host page). Gapless playback doesn't apply in this mode.
 
+**Several WiiMs together:** group them in the WiiM Home app. While a speaker is playing, the jukebox sends each new
+song to whatever is already playing (the group), instead of to the one named in **Spotify device name**, so the group
+stays together. It only names that speaker when nothing is playing, for example the first song of the night.
+
 ## How the fairness works
 
 * **Importance.** Each guest's 1st track counts 100%. Their 2nd counts 50%, 3rd 33%, 4th 25%, and so on.
