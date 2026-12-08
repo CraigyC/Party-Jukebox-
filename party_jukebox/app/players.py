@@ -7,6 +7,7 @@ Spotify tracks go through Spotify Connect (see SpotifyPlayer).
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass
 from urllib.parse import quote
@@ -322,9 +323,26 @@ class SpotifyPlayer(Player):
 
     def __init__(self, spotify: Spotify):
         self.sp = spotify
+        self._asked_id: str | None = None
+        self._asked_title = ""
 
     async def play(self, track, url):
+        self._asked_id, self._asked_title = track["source_id"], track.get("title") or ""
         await self.sp.play(track["source_id"])
+
+    @staticmethod
+    def _plain(title: str) -> str:
+        return re.sub(r"[^a-z0-9]+", "", (title or "").lower())
+
+    def _same_song(self, item: dict) -> bool:
+        """Spotify often plays another copy of the song we asked for (another album, region or remaster),
+        which has a different id. Treat that as our song, not as Spotify moving on."""
+        if not self._asked_id:
+            return False
+        if (item.get("linked_from") or {}).get("id") == self._asked_id:
+            return True
+        a, b = self._plain(item.get("name", "")), self._plain(self._asked_title)
+        return bool(a and b) and (a == b or a.startswith(b) or b.startswith(a))
 
     async def status(self):
         data = await self.sp.status()
@@ -340,7 +358,7 @@ class SpotifyPlayer(Player):
             state="playing" if playing else "paused",
             position_ms=data.get("progress_ms") or 0,
             duration_ms=item.get("duration_ms") or 0,
-            ident=item.get("id"),
+            ident=self._asked_id if item.get("id") != self._asked_id and self._same_song(item) else item.get("id"),
             detail=detail,
         )
 

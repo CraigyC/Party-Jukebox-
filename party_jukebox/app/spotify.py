@@ -344,7 +344,8 @@ class Spotify:
                 pass
 
     async def status(self) -> dict | None:
-        r = await self._call("GET", "/me/player")
+        # market=from_token makes Spotify say which song a substituted copy stands in for (linked_from)
+        r = await self._call("GET", "/me/player", params={"market": "from_token", "additional_types": "track"})
         if r.status_code == 204 or not r.content:
             return None
         return r.json()

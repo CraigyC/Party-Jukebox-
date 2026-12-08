@@ -1176,3 +1176,32 @@ def test_screen_visuals_endpoint(setup):
         got = tablet.get("/api/screen/visuals", params={"track": r["id"], "key": key})
         assert got.status_code == 200 and set(got.json()) == {"images", "video", "enabled"}
         assert tablet.get("/api/screen/visuals", params={"track": 9999, "key": key}).status_code == 404
+
+
+def test_spotify_substituted_copy_counts_as_our_song():
+    import asyncio as aio
+
+    from app.players import SpotifyPlayer
+
+    class Stub:
+        item: dict = {}
+
+        async def play(self, track_id):
+            pass
+
+        async def status(self):
+            return {"is_playing": True, "progress_ms": 5000, "item": self.item, "device": {"type": "AVR", "id": "x"}}
+
+    sp = Stub()
+    p = SpotifyPlayer(sp)
+
+    async def run():
+        await p.play({"source_id": "asked", "title": "How Did This Happen !?"}, None)
+        sp.item = {"id": "other", "name": "How Did This Happen!?", "duration_ms": 1}
+        assert (await p.status()).ident == "asked"  # same song, other copy
+        sp.item = {"id": "other2", "name": "Something", "linked_from": {"id": "asked"}}
+        assert (await p.status()).ident == "asked"  # Spotify says it stands in for ours
+        sp.item = {"id": "next", "name": "A Different Song"}
+        assert (await p.status()).ident == "next"  # really moved on
+
+    aio.run(run())
