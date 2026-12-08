@@ -108,7 +108,7 @@ class Visuals:
 
     # -- artist pictures -------------------------------------------------------------
     async def _artist(self, name: str) -> dict:
-        key = f"vis:artist:{name.lower()}"
+        key = f"vis:artist2:{name.lower()}"  # 2: Deezer photo always added
         cached = self._cached(key)
         if cached is not None:
             return cached["value"] or {}
@@ -129,16 +129,16 @@ class Visuals:
                         images.append(url)
         except Exception as e:  # noqa: BLE001 - a missing picture must never break the screen
             log.warning("couldn't look up pictures of %s on TheAudioDB: %s", name, e)
-        if len(images) < 2:
-            try:
-                r = await self.http.get(f"{DEEZER}/search/artist", params={"q": name, "limit": 1})
-                data = (r.json() or {}).get("data") or []
-                match = data and _norm(data[0].get("name", "")) == _norm(name)
-                url = _https(data[0].get("picture_xl")) if match else None
-                if url and url not in images:
-                    images.append(url)
-            except Exception as e:  # noqa: BLE001
-                log.warning("couldn't look up a picture of %s on Deezer: %s", name, e)
+        # Deezer adds one more photo, for every artist
+        try:
+            r = await self.http.get(f"{DEEZER}/search/artist", params={"q": name, "limit": 1})
+            data = (r.json() or {}).get("data") or []
+            match = data and _norm(data[0].get("name", "")) == _norm(name)
+            url = _https(data[0].get("picture_xl")) if match else None
+            if url and url not in images:
+                images.append(url)
+        except Exception as e:  # noqa: BLE001
+            log.warning("couldn't look up a picture of %s on Deezer: %s", name, e)
         value = {"id": audiodb_id, "images": images[:MAX_IMAGES]} if (images or audiodb_id) else {}
         self._store(key, value)
         return value

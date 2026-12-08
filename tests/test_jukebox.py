@@ -1123,7 +1123,8 @@ def _fake_visuals(tmp_path, youtube_key=""):
                 {"strTrack": "Get Lucky (Official Video)", "strMusicVid": "http://www.youtube.com/watch?v=5NV6Rdv1a3I"},
                 {"strTrack": "Around the World", "strMusicVid": "https://youtu.be/K0HSD_i2DvA"}]})
         if req.url.host == "api.deezer.com":
-            return httpx.Response(200, json={"data": [{"name": "Nobody", "picture_xl": "https://d/nobody.jpg"}]})
+            q = req.url.params["q"]
+            return httpx.Response(200, json={"data": [{"name": q, "picture_xl": f"https://d/{q.split()[0].lower()}.jpg"}]})
         if req.url.host == "www.googleapis.com":
             return httpx.Response(200, json={"items": [{"id": {"videoId": "abcdefghijk"}}]})
         return httpx.Response(404)
@@ -1139,7 +1140,8 @@ def test_visuals_from_theaudiodb_with_cache(tmp_path):
     v, calls = _fake_visuals(tmp_path)
     got = aio.run(v.for_track("Daft Punk, Pharrell Williams", "Get Lucky - Radio Edit"))
     # http upgraded to https, empty and unsafe links dropped, widescreen pictures first
-    assert got == {"images": ["https://r2.theaudiodb.com/fan1.jpg", "https://x/fan2.jpg", "https://x/wide.jpg"],
+    assert got == {"images": ["https://r2.theaudiodb.com/fan1.jpg", "https://x/fan2.jpg", "https://x/wide.jpg",
+                              "https://d/daft.jpg"],  # plus Deezer's photo
                    "video": "5NV6Rdv1a3I"}
     assert calls[0][2] == {"s": "Daft Punk"}  # only the first artist is looked up
     n = len(calls)
