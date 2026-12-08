@@ -1100,7 +1100,7 @@ def test_spotify_keeps_playing_on_a_speaker_group(tmp_path):
 
 
 # ---------------------------------------------------------------- now-playing screen: artist pictures & videos
-def _fake_visuals(tmp_path, youtube_key=""):
+def _fake_visuals(tmp_path, youtube_key="", fanart_key=""):
     import httpx
 
     from app.db import DB
@@ -1114,7 +1114,7 @@ def _fake_visuals(tmp_path, youtube_key=""):
             if req.url.params["s"] == "Nobody":
                 return httpx.Response(200, json={"artists": None})
             return httpx.Response(200, json={"artists": [{
-                "idArtist": "111", "strArtist": "Daft Punk",
+                "idArtist": "111", "strArtist": "Daft Punk", "strMusicBrainzID": "mb-daft",
                 "strArtistFanart": "http://r2.theaudiodb.com/fan1.jpg", "strArtistFanart2": "https://x/fan2.jpg",
                 "strArtistFanart3": None, "strArtistFanart4": "", "strArtistWideThumb": "https://x/wide.jpg",
                 "strArtistThumb": 'https://x/bad".jpg'}]})
@@ -1125,11 +1125,25 @@ def _fake_visuals(tmp_path, youtube_key=""):
         if req.url.host == "api.deezer.com":
             q = req.url.params["q"]
             return httpx.Response(200, json={"data": [{"name": q, "picture_xl": f"https://d/{q.split()[0].lower()}.jpg"}]})
+        if req.url.host == "musicbrainz.org":
+            return httpx.Response(200, json={"artists": [{"id": "mb-nobody", "name": "Nobody"}]})
+        if req.url.host == "webservice.fanart.tv":
+            if req.url.params.get("api_key") != "good":
+                return httpx.Response(401)
+            if req.url.path.endswith("/mb-daft"):
+                return httpx.Response(200, json={
+                    "artistbackground": [{"url": "http://assets.fanart.tv/bg-low.jpg", "likes": "1"},
+                                         {"url": "https://assets.fanart.tv/bg-top.jpg", "likes": "9"}],
+                    "artistthumb": [{"url": "https://assets.fanart.tv/thumb.jpg", "likes": "3"}],
+                    "hdmusiclogo": [{"url": "https://assets.fanart.tv/logo.png"}]})
+            if req.url.path.endswith("/mb-nobody"):
+                return httpx.Response(200, json={"artistbackground": [{"url": "https://assets.fanart.tv/nb.jpg"}]})
+            return httpx.Response(404)
         if req.url.host == "www.googleapis.com":
             return httpx.Response(200, json={"items": [{"id": {"videoId": "abcdefghijk"}}]})
         return httpx.Response(404)
 
-    v = Visuals(DB(str(tmp_path / "v.db")), True, youtube_key)
+    v = Visuals(DB(str(tmp_path / "v.db")), True, youtube_key, fanart_key)
     v.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     return v, calls
 
@@ -1207,3 +1221,25 @@ def test_spotify_substituted_copy_counts_as_our_song():
         assert (await p.status()).ident == "next"  # really moved on
 
     aio.run(run())
+
+
+def test_visuals_from_fanart_tv(tmp_path):
+    import asyncio as aio
+
+    v, calls = _fake_visuals(tmp_path)
+    aio.run(v.for_track("Daft Punk", "Get Lucky"))
+    assert not [c for c in calls if c[0] in ("webservice.fanart.tv", "musicbrainz.org")]  # no key: not asked
+
+    (tmp_path / "f").mkdir()
+    v, calls = _fake_visuals(tmp_path / "f", fanart_key="good")
+    got = aio.run(v.for_track("Daft Punk", "Get Lucky"))["images"]
+    # most-liked background first, then photos; logos left out; MusicBrainz id came from TheAudioDB
+    assert got[-3:] == ["https://assets.fanart.tv/bg-top.jpg", "https://assets.fanart.tv/bg-low.jpg",
+                        "https://assets.fanart.tv/thumb.jpg"]
+    assert not [c for c in calls if c[0] == "musicbrainz.org"]
+    got = aio.run(v.for_track("Nobody", "Song"))["images"]  # unknown to TheAudioDB: id from MusicBrainz
+    assert "https://assets.fanart.tv/nb.jpg" in got
+
+    (tmp_path / "b").mkdir()
+    v, calls = _fake_visuals(tmp_path / "b", fanart_key="bad")
+    assert aio.run(v.for_track("Daft Punk", "Get Lucky"))["images"]  # a wrong key just means fewer pictures

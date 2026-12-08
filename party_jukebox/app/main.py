@@ -82,7 +82,7 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
     spotify = Spotify(s, db)
     engine = Engine(s, db, spotify)
     art = ArtFinder(db, s.music_dir, s.fetch_online_art, spotify)
-    visuals = Visuals(db, s.screen_visuals, s.youtube_api_key)
+    visuals = Visuals(db, s.screen_visuals, s.youtube_api_key, s.fanart_api_key)
     # private link for the now-playing screen (tablet/TV), so it needs no login
     screen_key = db.get_kv("screen_key") or secrets.token_urlsafe(12)
     db.set_kv("screen_key", screen_key)

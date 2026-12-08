@@ -261,7 +261,8 @@ let vis = { track: null, ready: [], video: null, videoBad: false, cycle: -1, on:
 function loadVisuals(np) {
   if (!np || np.id === vis.track) return;
   hideVideo();
-  vis = { track: np.id, ready: [], video: null, videoBad: false, cycle: -1, on: false, slide: 0 };
+  vis = { track: np.id, ready: [], video: null, videoBad: false, cycle: -1, on: false, slide: 0,
+          start: Math.floor(Math.random() * 1000) };  // each song starts at a different picture
   const forTrack = np.id;
   fetch(`/api/screen/visuals?track=${np.id}&key=${encodeURIComponent(key)}`, { credentials: "same-origin" })
     .then((r) => (r.ok ? r.json() : null)).then((v) => {
@@ -293,7 +294,7 @@ function visualTick(np, pos) {
     $("#v-title").textContent = np.title;
     $("#v-artist").textContent = np.artist;
     const useVideo = vis.video && !vis.videoBad && cycle % (vis.ready.length + 1) === 0;
-    if (useVideo) showVideo(vis.video, pos); else { hideVideo(); showImage(vis.ready[cycle % vis.ready.length]); }
+    if (useVideo) showVideo(vis.video, pos); else { hideVideo(); showImage(vis.ready[(cycle + vis.start) % vis.ready.length]); }
   }
   if (show !== vis.on) {
     vis.on = show;

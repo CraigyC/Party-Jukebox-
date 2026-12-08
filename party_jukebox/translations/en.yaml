@@ -77,3 +77,9 @@ configuration:
     description: >-
       Lets the screen find a music video when TheAudioDB doesn't list one. Create a free key in the Google Cloud
       console (YouTube Data API v3). Each new song uses one search; results are remembered.
+  fanart_api_key:
+    name: fanart.tv API key (optional)
+    description: >-
+      Adds many more artist pictures to the screen (often 10 or more for well-known artists). Get a free
+      personal key by signing up at fanart.tv and opening your profile's API page. Artist names are sent to
+      fanart.tv and MusicBrainz.

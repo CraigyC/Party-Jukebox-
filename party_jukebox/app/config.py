@@ -106,6 +106,7 @@ class Settings:
     gapless_playback: bool = True
     screen_visuals: bool = True
     youtube_api_key: str = ""
+    fanart_api_key: str = ""
 
     # --- playback for local files: wiim | homeassistant | dummy ---
     player: str = "dummy"
@@ -150,6 +151,7 @@ def load_settings() -> Settings:
         gapless_playback=_env("GAPLESS_PLAYBACK", "true").lower() not in ("0", "false", "no", "off"),
         screen_visuals=_env("SCREEN_VISUALS", "true").lower() not in ("0", "false", "no", "off"),
         youtube_api_key=_env("YOUTUBE_API_KEY"),
+        fanart_api_key=_env("FANART_API_KEY"),
         player=_env("PLAYER", "dummy").lower(),
         wiim_host=_env("WIIM_HOST"),
         ha_url=_env("HA_URL").rstrip("/"),

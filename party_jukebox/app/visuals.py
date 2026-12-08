@@ -3,7 +3,8 @@
 Sources (all optional, results cached in the database):
 * TheAudioDB (free shared key): widescreen artist "fanart", the artist's photos, and links to
   music videos on YouTube.
-* Deezer: a large artist photo, as a fallback.
+* Deezer: one large artist photo.
+* fanart.tv (only with the host's own free key): many more widescreen backgrounds and photos.
 * YouTube Data API (only with the host's own key): finds the official video when TheAudioDB has none.
 
 Only artist names and song titles are sent.
@@ -25,9 +26,12 @@ log = logging.getLogger("jukebox.visuals")
 AUDIODB = "https://www.theaudiodb.com/api/v1/json/123"  # free shared key: up to 30 lookups a minute
 DEEZER = "https://api.deezer.com"
 YOUTUBE = "https://www.googleapis.com/youtube/v3/search"
+FANART = "https://webservice.fanart.tv/v3/music"
+MUSICBRAINZ = "https://musicbrainz.org/ws/2/artist/"
 TTL = 30 * 24 * 3600         # keep what we found for a month
 NEGATIVE_TTL = 7 * 24 * 3600  # look again a week after finding nothing
-MAX_IMAGES = 8
+MAX_IMAGES = 24
+FANART_MAX = 16  # from fanart.tv, most-liked first
 YOUTUBE_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
 
@@ -70,8 +74,9 @@ def _https(url: str | None) -> str | None:
 
 
 class Visuals:
-    def __init__(self, db: DB, enabled: bool = True, youtube_key: str = ""):
+    def __init__(self, db: DB, enabled: bool = True, youtube_key: str = "", fanart_key: str = ""):
         self.db, self.enabled, self.youtube_key = db, enabled, youtube_key.strip()
+        self.fanart_key = fanart_key.strip()
         self.http = httpx.AsyncClient(timeout=8, headers={"User-Agent": "PartyJukebox (Home Assistant add-on)"})
 
     # -- cache -------------------------------------------------------------------
@@ -108,12 +113,13 @@ class Visuals:
 
     # -- artist pictures -------------------------------------------------------------
     async def _artist(self, name: str) -> dict:
-        key = f"vis:artist2:{name.lower()}"  # 2: Deezer photo always added
+        # a new cache name when fanart.tv is turned on, so artists already seen get the extra pictures
+        key = f"vis:artist2{'f' if self.fanart_key else ''}:{name.lower()}"
         cached = self._cached(key)
         if cached is not None:
             return cached["value"] or {}
         images: list[str] = []
-        audiodb_id = None
+        audiodb_id = mbid = None
         try:
             r = await self.http.get(f"{AUDIODB}/search.php", params={"s": name})
             artists = (r.json() or {}).get("artists") or []
@@ -121,6 +127,7 @@ class Visuals:
             a = (same or artists or [None])[0]
             if a:
                 audiodb_id = a.get("idArtist")
+                mbid = a.get("strMusicBrainzID") or None
                 # widescreen pictures first: they fill a landscape screen best
                 for field in ("strArtistFanart", "strArtistFanart2", "strArtistFanart3", "strArtistFanart4",
                               "strArtistWideThumb", "strArtistThumb"):
@@ -139,9 +146,43 @@ class Visuals:
                 images.append(url)
         except Exception as e:  # noqa: BLE001
             log.warning("couldn't look up a picture of %s on Deezer: %s", name, e)
+        if self.fanart_key:
+            for url in await self._fanart(name, mbid):
+                if url not in images:
+                    images.append(url)
         value = {"id": audiodb_id, "images": images[:MAX_IMAGES]} if (images or audiodb_id) else {}
         self._store(key, value)
         return value
+
+    async def _fanart(self, name: str, mbid: str | None) -> list[str]:
+        """Widescreen backgrounds, then photos, from fanart.tv (needs the artist's MusicBrainz id)."""
+        try:
+            if not mbid:  # TheAudioDB didn't know it: ask MusicBrainz
+                r = await self.http.get(MUSICBRAINZ, params={"query": f'artist:"{name}"', "fmt": "json", "limit": 3})
+                for a in (r.json() or {}).get("artists") or []:
+                    if _norm(a.get("name", "")) == _norm(name):
+                        mbid = a.get("id")
+                        break
+            if not mbid:
+                return []
+            r = await self.http.get(f"{FANART}/{mbid}", params={"api_key": self.fanart_key})
+            if r.status_code == 404:
+                return []  # fanart.tv has nothing for this artist
+            if r.status_code in (401, 403):
+                log.warning("fanart.tv refused the key in the options; check it is right")
+                return []
+            data = r.json() or {}
+            out: list[str] = []
+            for kind in ("artistbackground", "artistthumb"):
+                pics = sorted(data.get(kind) or [], key=lambda x: -int(x.get("likes") or 0))
+                for pic in pics:
+                    url = _https(pic.get("url"))
+                    if url and url not in out and len(out) < FANART_MAX:
+                        out.append(url)
+            return out
+        except Exception as e:  # noqa: BLE001 - a missing picture must never break the screen
+            log.warning("couldn't look up pictures of %s on fanart.tv: %s", name, e)
+            return []
 
     # -- music video ------------------------------------------------------------------
     async def _video(self, name: str, title: str, audiodb_id: str | None) -> str | None:

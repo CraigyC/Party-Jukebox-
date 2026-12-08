@@ -72,7 +72,9 @@ video (muted, started at the same point as the song). From 15 seconds in, each o
 then gives way to the normal screen for 12; with 20 seconds of the song left they fade away so everyone can see
 what's next. Pictures come from TheAudioDB (community "fanart") and Deezer; video links from TheAudioDB.
 Not every artist has pictures, and some videos aren't allowed to play outside YouTube: those are skipped.
-For more videos, add a **YouTube API key** in the options. Turn the whole thing off with
+For more pictures, add a free **fanart.tv API key** in the options (sign up at fanart.tv, then open the API page
+of your profile); well-known artists often have 10 or more. Each song starts at a different picture, so long
+sets don't repeat the same few. For more videos, add a **YouTube API key** in the options. Turn the whole thing off with
 **Artist pictures and videos on the screen**. The tablet needs internet access for these.
 
 ## Name and theme
