@@ -1369,3 +1369,51 @@ def test_spotify_create_playlist_falls_back_to_older_endpoints(tmp_path):
     url = asyncio.run(sp.create_playlist("Party 12 Dec", "desc", [f"t{i}" for i in range(150)]))
     assert url == "https://open.spotify.com/playlist/p1"
     assert calls.count(("POST", "/v1/playlists/p1/tracks")) == 2  # 100 + 50
+
+
+def test_a_blip_mid_song_does_not_end_it_but_a_real_end_does(setup, monkeypatch, caplog):
+    import asyncio as aio
+    import logging
+
+    from app import engine as engmod
+    from app.players import Player, Status
+
+    app, admin, alice, bob = setup
+    engine, db = app.state.engine, app.state.db
+    for n in (1, 2):
+        db.place(db.run("INSERT INTO tracks(source,source_id,title,duration_ms,added_at) "
+                        f"VALUES('spotify','sp{n}','Song {n}',200000,0)"), n)
+    script = []
+
+    class FlakySpotify(Player):
+        async def play(self, track, url):
+            pass
+
+        async def status(self):
+            return script.pop(0)
+
+    engine.spotify = FlakySpotify()
+    monkeypatch.setattr(engmod.time, "time", lambda: 1000.0)
+    playing = lambda pos: Status("playing", pos, 200000, "sp1")  # noqa: E731
+    blip = Status("stopped", detail="Spotify says nothing is playing on any device")
+    caplog.set_level(logging.INFO, "jukebox.engine")
+
+    async def run(n):
+        for _ in range(n):
+            await engine.tick()
+
+    aio.run(run(1))  # starts Song 1
+    script[:] = [playing(60000), blip, blip, playing(66000)]
+    aio.run(run(4))
+    assert db.current()["title"] == "Song 1"  # two odd polls in a row: still the same song
+    assert "checking again" in caplog.text
+
+    script[:] = [blip, blip, blip]
+    aio.run(run(3))
+    assert db.current()["title"] == "Song 2"  # it really stopped: move on, saying why
+    assert "'Song 1' ended: the speaker stopped, at 1:06 of 3:20" in caplog.text
+
+    script[:] = [Status("playing", 196000, 200000, "sp2"), Status("paused", 0, 200000, "sp2")]
+    aio.run(run(2))
+    assert db.current() is None  # paused back at 0 right at the end: finished straight away
+    assert "'Song 2' ended: it went back to the start, paused, at 3:16 of 3:20" in caplog.text

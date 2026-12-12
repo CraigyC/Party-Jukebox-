@@ -27,6 +27,21 @@ from .visuals import Visuals
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("jukebox")
+# every few seconds the jukebox asks Spotify what's playing and each page asks the jukebox; those
+# routine lines would bury the useful ones, so only problems with them are logged
+logging.getLogger("httpx").setLevel(logging.WARNING)
+POLLS = ("/api/state", "/api/screen", "/api/me", "/api/admin/users", "/api/admin/parties")
+
+
+class _QuietPolls(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args if isinstance(record.args, tuple) else ()
+        if len(args) >= 5 and isinstance(args[2], str) and isinstance(args[4], int) and args[4] < 400:
+            return args[2].split("?")[0] not in POLLS and not args[2].startswith("/api/qr")
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_QuietPolls())
 STATIC = Path(__file__).parent / "static"
 THEMES = ("neon", "cyberpunk", "hawaiian", "christmas")
 DEFAULT_NAME = "Party Jukebox"

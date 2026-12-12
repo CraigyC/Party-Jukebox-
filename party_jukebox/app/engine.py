@@ -17,7 +17,13 @@ log = logging.getLogger("jukebox.engine")
 BUSY_RETRY_SECONDS = 15  # wait this long before asking a busy source for the same song again
 BUSY_TRIES_BEFORE_LOCAL = 2  # after this many busy answers, play a local song in the meantime
 PRELOAD_SECONDS = 15  # queue the next song on the speaker this long before the current one ends
+END_CONFIRM_POLLS = 3  # a song that seems to end mid-way must look ended this many polls in a row
 SETTLE_SECONDS = 6  # how long a track must have played before we note what the speaker says it is
+
+
+def _clock(ms: int | float) -> str:
+    sec = max(0, int(ms or 0) // 1000)
+    return f"{sec // 60}:{sec % 60:02d}"
 
 
 def _similar(a: str, b: str) -> bool:
@@ -54,6 +60,7 @@ class Engine:
         self._busy_until = 0.0                  # the speaker's source said it's busy: don't ask before this
         self._busy_count = 0
         self._failed = False                    # the current track never started
+        self._end_votes = 0                     # polls in a row the current song has looked finished
 
     # -- helpers -----------------------------------------------------------
     def player_for(self, track: dict) -> Player:
@@ -184,6 +191,7 @@ class Engine:
                                       or player.reports_track_changes):
             self._seen_playing = True
             self._last_pos = st.position_ms
+            self._end_votes = 0
             return False
         if self.paused:
             return False
@@ -199,20 +207,39 @@ class Engine:
                 self._failed = True
                 return True
             return False
-        if expected_ident and st.ident and st.ident != expected_ident:
-            return True  # Spotify moved on to something else
-        if st.state == "stopped":
-            return True
-        # Spotify reports a finished single track as paused at 0 or at the very end
         dur = st.duration_ms or cur["duration_ms"]
-        return st.state == "paused" and (st.position_ms < 1000 or (dur and st.position_ms >= dur - 3000))
+        near_end = bool(dur) and self._last_pos >= dur - 8000  # where it was when last seen playing
+        if expected_ident and st.ident and st.ident != expected_ident:
+            reason = "Spotify switched to another song"
+        elif st.state == "stopped":
+            reason = "the speaker stopped"
+        elif st.state == "paused" and dur and st.position_ms >= dur - 3000:
+            reason, near_end = "it reached the end", True
+        elif st.state == "paused" and st.position_ms < 1000:
+            # Spotify reports a finished single track as paused back at 0
+            reason = "it went back to the start, paused"
+        else:
+            self._end_votes = 0
+            return False
+        # a blip mid-song (Spotify briefly reporting nothing, or paused at 0) mustn't end the song:
+        # unless it was nearly over anyway, it has to look finished a few polls in a row
+        self._end_votes += 1
+        where = f"at {_clock(self._last_pos)} of {_clock(dur)}"
+        if not near_end and self._end_votes < END_CONFIRM_POLLS:
+            log.info("'%s' looks finished (%s, %s; %s); checking again before moving on",
+                     cur["title"], reason, where, st.detail or st.state)
+            return False
+        self._end_votes = 0
+        (log.info if near_end else log.warning)("'%s' ended: %s, %s (%s)", cur["title"], reason, where,
+                                                 st.detail or st.state)
+        return True
 
     async def _start_next(self) -> None:
         for _ in range(5):  # skip over tracks that fail to start
             nxt = self.db.pop_next()
             if not nxt:
                 return
-            self._seen_playing = False
+            self._seen_playing, self._end_votes = False, 0
             self._playing_ident, self._last_pos = None, 0
             self._preloaded_id, self._verify_title, self._moved_on = None, None, False
             if nxt["source"] == "local" and not self.s.local_enabled:
@@ -258,6 +285,7 @@ class Engine:
         async with self.lock:
             cur = self.db.current()
             if cur:
+                log.info("'%s' skipped by the host", cur["title"])
                 self.db.finish(cur["id"], "skipped")
             self._set_paused(False)
             if not self.db.queue() and cur:
