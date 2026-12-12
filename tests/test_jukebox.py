@@ -1243,3 +1243,129 @@ def test_visuals_from_fanart_tv(tmp_path):
     (tmp_path / "b").mkdir()
     v, calls = _fake_visuals(tmp_path / "b", fanart_key="bad")
     assert aio.run(v.for_track("Daft Punk", "Get Lucky"))["images"]  # a wrong key just means fewer pictures
+
+
+# ---------------------------------------------------------------- shuffle all / saved parties
+def test_weighted_shuffle_is_fair_for_equal_weights_and_favours_heavy_ones():
+    rng = random.Random(7)
+    firsts = [0] * 5
+    for _ in range(5000):
+        firsts[fairness.weighted_shuffle(list(range(5)), lambda _: 0.05, rng)[0]] += 1
+    assert all(abs(f - 1000) < 120 for f in firsts)  # equal weights: a true shuffle
+    items = [("guest", 1.0)] * 3 + [("host", fairness.HOST_WEIGHT)] * 10
+    mean_guest = statistics.mean(
+        i for _ in range(500) for i, t in enumerate(fairness.weighted_shuffle(items, lambda t: t[1], rng))
+        if t[0] == "guest")
+    assert mean_guest < 2.5  # guests' songs come out ahead of a pile of host songs
+
+
+def test_host_shuffle_all_keeps_play_next_on_top(setup, monkeypatch):
+    app, admin, alice, bob = setup
+    ids = local_ids(alice)
+    for i in ids[:5]:
+        admin.post("/api/queue", json={"source": "local", "source_id": i})
+    won = alice.post("/api/queue", json={"source": "local", "source_id": ids[5], "play_next": True}).json()
+    assert won["granted"]
+    bob.post("/api/queue", json={"source": "local", "source_id": ids[6]})
+    before = admin.get("/api/state").json()["queue"]
+    assert alice.post("/api/queue/shuffle").status_code == 403  # host only
+
+    seen = []
+    real = fairness.weighted_shuffle
+    monkeypatch.setattr(fairness, "weighted_shuffle",
+                        lambda items, w, rng=None: seen.extend(w(t) for t in items) or real(items, w, rng))
+    r = admin.post("/api/queue/shuffle").json()
+    assert r == {"ok": True, "shuffled": 6}
+    after = admin.get("/api/state").json()["queue"]
+    assert after[0]["id"] == won["id"]
+    assert sorted(t["id"] for t in after) == sorted(t["id"] for t in before)
+    assert [t["index"] for t in after] == list(range(7))
+    assert sorted(seen) == [fairness.HOST_WEIGHT] * 5 + [1.0]  # host songs all alike; Bob's keeps its importance
+
+
+def _played(db, title, start, source="spotify", status="played", user=None):
+    return db.run("INSERT INTO tracks(source,source_id,title,artist,album,duration_ms,added_by,status,added_at,"
+                  "started_at,finished_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)", source, f"id-{title}", title, "Band", "LP",
+                  180000, user, status, start, start, start + 180)
+
+
+def test_party_playlist_saved_by_hand_and_by_itself(setup, tmp_path, monkeypatch):
+    import csv as _csv
+    import io
+    import time
+
+    app, admin, alice, bob = setup
+    db, saver = app.state.db, app.state.saver
+    saver.s.party_dir = str(tmp_path / "parties")
+    now = time.time()
+    _played(db, "Old night", now - 3 * 86400)  # an earlier night: its own party
+    for n in range(6):
+        _played(db, f"Song {n}", now - 7200 + n * 200)
+    _played(db, "Skipped one", now - 5000, status="skipped")
+
+    assert alice.get("/api/admin/parties").status_code == 403
+    info = admin.get("/api/admin/parties").json()
+    assert info["unsaved"] == 7 and info["parties"] == [] and not info["spotify_ok"]
+
+    made = []
+
+    async def fake_create(name, description, ids):
+        made.append((name, ids))
+        return "https://open.spotify.com/playlist/xyz"
+
+    monkeypatch.setattr(type(app.state.spotify), "connected", property(lambda self: True))
+    monkeypatch.setattr(app.state.spotify, "create_playlist", fake_create)
+
+    # quiet for less than the party-end time: nothing yet
+    assert asyncio.run(saver.check(busy=False, name="Party Jukebox")) == []
+    monkeypatch.setattr(time, "time", lambda: now + 3600)
+    saver._idle_since = now - 3600
+    assert asyncio.run(saver.check(busy=True, name="x")) == []  # music playing again: not over
+    saver._idle_since = now - 3600
+    saved = asyncio.run(saver.check(busy=False, name="Party Jukebox"))
+    assert [p["tracks"] for p in saved] == [6]  # the old single song is too short to count by itself
+    assert made == [(saved[0]["name"], [f"id-Song {n}" for n in range(6)])]
+    assert saved[0]["spotify_url"].endswith("xyz")
+    rows = list(_csv.reader(io.StringIO(Path(saved[0]["file"]).read_text())))
+    assert rows[0][:3] == ["played_at", "title", "artist"] and [r[1] for r in rows[1:]] == [f"Song {n}" for n in range(6)]
+    m3u = Path(saved[0]["file"]).with_suffix(".m3u").read_text()
+    assert "spotify:track:id-Song 0" in m3u
+
+    # nothing new: the button says so; a new song can be saved by hand
+    assert admin.post("/api/admin/parties/save").status_code == 400
+    _played(db, "Encore", now + 100)
+    r = admin.post("/api/admin/parties/save").json()["saved"]
+    assert r[0]["tracks"] == 1
+    listed = admin.get("/api/admin/parties").json()["parties"]
+    assert [p["tracks"] for p in listed] == [1, 6]
+    dl = admin.get(f"/api/admin/parties/{listed[1]['id']}.csv")
+    assert dl.status_code == 200 and "Song 5" in dl.text and "Skipped one" not in dl.text
+    assert admin.delete(f"/api/admin/parties/{listed[0]['id']}").status_code == 200
+    assert len(admin.get("/api/admin/parties").json()["parties"]) == 1
+
+
+def test_spotify_create_playlist_falls_back_to_older_endpoints(tmp_path):
+    import httpx
+
+    from app.db import DB
+    from app.spotify import Spotify
+
+    calls = []
+
+    def handler(req: httpx.Request):
+        calls.append((req.method, req.url.path))
+        if req.url.path == "/v1/me":
+            return httpx.Response(200, json={"id": "host1"})
+        if req.url.path in ("/v1/me/playlists", "/v1/playlists/p1/items"):
+            return httpx.Response(404, json={"error": {"status": 404}})
+        if req.url.path == "/v1/users/host1/playlists":
+            return httpx.Response(201, json={"id": "p1", "external_urls": {"spotify": "https://open.spotify.com/playlist/p1"}})
+        return httpx.Response(201, json={"snapshot_id": "s"})
+
+    sp = Spotify(Settings(admin_password="pw", spotify_client_id="a" * 32, spotify_client_secret="b" * 32),
+                 DB(str(tmp_path / "j.db")))
+    sp.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    sp._access_token, sp._expires_at = "tok", float("inf")
+    url = asyncio.run(sp.create_playlist("Party 12 Dec", "desc", [f"t{i}" for i in range(150)]))
+    assert url == "https://open.spotify.com/playlist/p1"
+    assert calls.count(("POST", "/v1/playlists/p1/tracks")) == 2  # 100 + 50

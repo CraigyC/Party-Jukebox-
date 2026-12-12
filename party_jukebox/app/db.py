@@ -49,6 +49,17 @@ CREATE TABLE IF NOT EXISTS library (
     mtime REAL NOT NULL DEFAULT 0,
     size INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS parties (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    started_at REAL NOT NULL,        -- first song's start
+    ended_at REAL NOT NULL,          -- last song's end
+    tracks INTEGER NOT NULL DEFAULT 0,
+    spotify_url TEXT NOT NULL DEFAULT '',
+    file TEXT NOT NULL DEFAULT '',   -- the .csv written for it, if any
+    note TEXT NOT NULL DEFAULT '',   -- what went wrong saving it, if anything
+    saved_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 """
 

@@ -261,7 +261,14 @@
       <div class="row">
         <span class="badge local-only" id="lib-status"></span>
         <button id="rescan" class="local-only">Rescan local library</button>
+        <button id="shuffle" title="Re-deal the queue: guests' songs by their importance, your own songs in a truly random order">Shuffle all</button>
         <button id="clear">Clear queue</button>
+      </div>
+      <div>
+        <b>Party playlists</b>
+        <div class="row" style="margin-top:8px"><button id="party-save">Save playlist now</button></div>
+        <p class="help" id="party-help" style="margin:6px 0 0"></p>
+        <ul class="list" id="parties" style="margin-top:6px"></ul>
       </div>
       <div>
         <b>Guests</b>
@@ -370,7 +377,7 @@ function start(me) {
   state.me = me;
   $("#login").classList.add("hidden"); $("#app").classList.remove("hidden");
   document.querySelectorAll(".admin-only").forEach((el) => el.classList.toggle("hidden", !me.is_admin));
-  refresh(); if (me.is_admin) loadUsers();
+  refresh(); if (me.is_admin) { loadUsers(); loadParties(); }
   clearInterval(state.tick); state.tick = setInterval(refresh, 3000);
   if (!state.anim) state.anim = setInterval(animateProgress, 1000);
   if (location.search.includes("spotify=connected")) { toast("Spotify connected 🎉", "good"); history.replaceState(null, "", "/"); }
@@ -670,6 +677,45 @@ $("#rescan").onclick = async () => {
   try { await api("/api/admin/rescan", { method: "POST" }); toast("Rescanning the music library - progress shows next to the button"); refresh(); }
   catch (e) { toast(e.message, "bad"); }
 };
+$("#shuffle").onclick = async () => {
+  if (!confirm("Shuffle the whole queue? Guests' songs are dealt by their importance; yours are shuffled evenly among themselves. Songs that won 'play next' stay on top.")) return;
+  try { const r = await api("/api/queue/shuffle", { method: "POST" }); toast(`Shuffled ${r.shuffled} songs`, "good"); refresh(); }
+  catch (e) { toast(e.message, "bad"); }
+};
+$("#party-save").onclick = async () => {
+  try {
+    const r = await api("/api/admin/parties/save", { method: "POST" });
+    const p = r.saved[r.saved.length - 1];
+    toast(`Saved '${p.name}' (${p.tracks} songs)${p.note ? " - " + p.note : ""}`, p.note ? "" : "good");
+    loadParties();
+  } catch (e) { toast(e.message, "bad"); }
+};
+async function loadParties() {
+  let d;
+  try { d = await api("/api/admin/parties"); } catch { return; }
+  const when = (t) => new Date(t * 1000).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  $("#party-help").innerHTML = [
+    d.end_minutes > 0 ? `Saved by itself once nothing has played for ${d.end_minutes} minutes.` : "Saved only when you press the button.",
+    d.unsaved ? `${d.unsaved} song${d.unsaved === 1 ? "" : "s"} played since the last save.` : "",
+    d.spotify_ok ? "Each one also becomes a private playlist in your Spotify account."
+      : !d.spotify_connected ? "Connect Spotify to also make Spotify playlists."
+      : "To also make Spotify playlists, press Disconnect then Connect Spotify again (one more permission).",
+    d.folder ? `Files (.csv and .m3u) go to <code>${esc(d.folder)}</code>.` : "",
+  ].filter(Boolean).join(" ");
+  $("#parties").innerHTML = d.parties.map((p) => `<li><div class="meta">
+      <div class="t">${esc(p.name)}</div>
+      <div class="a" title="${esc(p.note)}">${esc(join(`${p.tracks} songs`, when(p.started_at) + " – " + new Date(p.ended_at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), p.note))}</div></div>
+      <div class="acts">
+        ${p.spotify_url ? `<a href="${esc(p.spotify_url)}" target="_blank" rel="noopener"><button class="icon" title="Open in Spotify">🎵</button></a>` : ""}
+        <a href="/api/admin/parties/${p.id}.csv" download><button class="icon" title="Download the song list (.csv)">⬇</button></a>
+        <button class="icon" title="Remove from this list (the file and Spotify playlist stay)" data-forget="${p.id}">✕</button>
+      </div></li>`).join("") || '<li class="help">No saved parties yet.</li>';
+}
+$("#parties").onclick = async (e) => {
+  const b = e.target.closest("button[data-forget]"); if (!b) return;
+  if (!confirm("Remove this party from the list? The saved file and Spotify playlist are kept.")) return;
+  try { await api(`/api/admin/parties/${b.dataset.forget}`, { method: "DELETE" }); loadParties(); } catch (err) { toast(err.message, "bad"); }
+};
 $("#clear").onclick = async () => { if (!confirm("Remove every track from the queue?")) return; await api("/api/queue/clear", { method: "POST" }); refresh(); };
 $("#look-form").onsubmit = async (e) => {
   e.preventDefault();
@@ -739,7 +785,7 @@ $("#users").onclick = async (e) => {
     loadUsers(); refresh();
   } catch (err) { toast(err.message, "bad"); }
 };
-setInterval(() => state.me && state.me.is_admin && !$("#app").classList.contains("hidden") && loadUsers(), 15000);
+setInterval(() => state.me && state.me.is_admin && !$("#app").classList.contains("hidden") && (loadUsers(), loadParties()), 15000);
 
 /* ---------------- boot ---------------- */
 // arriving from the QR code: fill in the PIN, then tidy the address bar

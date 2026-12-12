@@ -1,5 +1,5 @@
 name: Party Jukebox
-version: "1.8.0"
+version: "1.9.0"
 slug: party_jukebox
 description: Guests add songs from their phones; fair, shuffled party queue played on your WiiM.
 url: https://github.com/CraigyC/party-jukebox-
@@ -21,7 +21,7 @@ map:
   - type: media
     read_only: true
   - type: share
-    read_only: true
+    read_only: false
 options:
   admin_password: ""
   party_pin: ""
@@ -42,6 +42,7 @@ options:
   screen_visuals: true
   youtube_api_key: ""
   fanart_api_key: ""
+  party_end_minutes: 30
 schema:
   admin_password: password
   party_pin: str?
@@ -62,3 +63,4 @@ schema:
   screen_visuals: bool
   youtube_api_key: password?
   fanart_api_key: password?
+  party_end_minutes: int(0,)

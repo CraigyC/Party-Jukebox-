@@ -107,6 +107,10 @@ class Settings:
     screen_visuals: bool = True
     youtube_api_key: str = ""
     fanart_api_key: str = ""
+    # save the night's playlist once nothing has played for this many minutes (0 = only by hand)
+    party_end_minutes: float = 30.0
+    # where saved playlists (.csv / .m3u) are written; empty = /share/party_jukebox, or next to the database
+    party_dir: str = ""
 
     # --- playback for local files: wiim | homeassistant | dummy ---
     player: str = "dummy"
@@ -152,6 +156,8 @@ def load_settings() -> Settings:
         screen_visuals=_env("SCREEN_VISUALS", "true").lower() not in ("0", "false", "no", "off"),
         youtube_api_key=_env("YOUTUBE_API_KEY"),
         fanart_api_key=_env("FANART_API_KEY"),
+        party_end_minutes=_float("PARTY_END_MINUTES", 30.0),
+        party_dir=_env("PARTY_DIR"),
         player=_env("PLAYER", "dummy").lower(),
         wiim_host=_env("WIIM_HOST"),
         ha_url=_env("HA_URL").rstrip("/"),

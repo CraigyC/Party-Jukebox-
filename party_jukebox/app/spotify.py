@@ -24,7 +24,7 @@ log = logging.getLogger("jukebox.spotify")
 ACCOUNTS = "https://accounts.spotify.com"
 API = "https://api.spotify.com/v1"
 SCOPES = ("user-read-playback-state user-modify-playback-state user-read-currently-playing "
-          "playlist-read-private playlist-read-collaborative")
+          "playlist-read-private playlist-read-collaborative playlist-modify-private")
 COPY_HINT = "In the Spotify app, open the playlist, tap ⋯ → Add to other playlist → New playlist. That copies the songs into a playlist of your own, which the jukebox can read."
 PLAYLIST_LIMIT = 500  # most tracks taken from one playlist
 
@@ -229,6 +229,39 @@ class Spotify:
                                    f"playlists you made or collaborate on. {COPY_HINT}", 403) from e
             raise self._scope_error(e) from e
         return out[:limit]
+
+    @property
+    def can_save_playlists(self) -> bool:
+        """False when Spotify was connected before saving playlists was supported (reconnect to fix)."""
+        scope = self.db.get_kv("spotify_scope")
+        return scope is None or "playlist-modify-private" in scope.split()
+
+    async def _post_fallback(self, paths: list[str], **kw) -> httpx.Response:
+        """POST to Spotify's current endpoint name, falling back to the older one."""
+        for n, path in enumerate(paths):
+            try:
+                return await self._call("POST", path, **kw)
+            except SpotifyError as e:
+                if e.status not in (404, 405) or n == len(paths) - 1:
+                    raise
+        raise SpotifyError("no endpoint")  # not reached
+
+    async def create_playlist(self, name: str, description: str, track_ids: list[str]) -> str:
+        """Make a private playlist on the connected account; returns its web link."""
+        try:
+            me = (await self._call("GET", "/me")).json().get("id", "")
+            body = {"name": name[:100], "description": description[:300], "public": False}
+            p = (await self._post_fallback(["/me/playlists", f"/users/{me}/playlists"], json=body)).json()
+            for i in range(0, len(track_ids), 100):
+                uris = [f"spotify:track:{t}" for t in track_ids[i:i + 100]]
+                await self._post_fallback([f"/playlists/{p['id']}/items", f"/playlists/{p['id']}/tracks"],
+                                          json={"uris": uris})
+        except SpotifyError as e:
+            if e.status in (401, 403):
+                raise SpotifyError("This Spotify connection can't make playlists yet. On the host page press "
+                                   "Disconnect, then Connect Spotify again.", 403) from e
+            raise
+        return (p.get("external_urls") or {}).get("spotify") or f"https://open.spotify.com/playlist/{p['id']}"
 
     async def get_track(self, track_id: str) -> dict:
         r = await self._call("GET", f"/tracks/{track_id}")

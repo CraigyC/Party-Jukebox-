@@ -131,9 +131,28 @@ stays together. It only names that speaker when nothing is playing, for example 
 * **Shuffled in.** A new track lands in a random spot in the queue. Lower importance pushes it towards the back.
 * **Play next.** A guest's first "play next" request always wins. After that the odds drop to 50%, 33%, 25%…
 * The host can reorder or remove anything, skip, pause, reset a guest's counts, or ban someone.
+* **Shuffle all** (Host controls) re-deals the whole queue. Guests' songs are placed by their importance, so
+  first picks still tend to come early. The host's own songs (for example a whole playlist) all get the same very
+  low weight, so they come out in a truly random order, mostly behind the guests' songs. Songs that won
+  "play next" stay on top.
 
 Change **Importance decay** or **Play-next decay** to make the rules gentler (e.g. `0.5`) or stricter (e.g. `2`).
 Set either to `0` to turn that rule off.
+
+## Saving the party's playlist
+
+When the music has stopped for **Party end minutes** (default 30: paused, stopped, or out of songs), the jukebox
+saves everything that played that night. You can also press **Save playlist now** under *Host controls*.
+
+* A **private Spotify playlist** named after the party and the date is made in the connected account, with the
+  Spotify songs in the order they played. If you connected Spotify before version 1.9, press **Disconnect** and
+  then **Connect Spotify** again once, so the jukebox is allowed to make playlists.
+* A **.csv** (song, artist, album, who added it, when it played) and an **.m3u** are written to
+  `/share/party_jukebox/` (reach it with the Samba or File editor add-on).
+* Past parties are listed under *Host controls*, with a Spotify link and a download button.
+
+Songs the host skipped are left out, and fewer than 5 songs don't count as a party for the automatic save.
+Set **Party end minutes** to `0` to save only when you press the button.
 
 ## Troubleshooting
 

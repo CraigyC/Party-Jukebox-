@@ -83,3 +83,8 @@ configuration:
       Adds many more artist pictures to the screen (often 10 or more for well-known artists). Get a free
       personal key by signing up at fanart.tv and opening your profile's API page. Artist names are sent to
       fanart.tv and MusicBrainz.
+  party_end_minutes:
+    name: Party end minutes
+    description: >-
+      Once nothing has played for this many minutes, the night's playlist is saved (a private Spotify playlist,
+      plus a .csv and .m3u in /share/party_jukebox). 0 saves only when you press "Save playlist now".

@@ -18,6 +18,13 @@ Replays
     multiplied by REPLAY_IMPORTANCE (default 0.1), so it lands near the back of the queue,
     and its play-next odds are scaled down by the same factor.
 
+Shuffle all (host button)
+    Re-deals the whole upcoming queue: each track's chance of landing early is its
+    stored importance, so guests' first picks still tend to come first. The host's
+    own tracks (e.g. whole playlists) all get the same very low weight, HOST_WEIGHT,
+    so they are dealt in a truly random order among themselves, mostly behind guests.
+    Tracks that won a play-next request stay at the front, in their order.
+
 Play-next requests
     A user's k-th request succeeds with probability 1 / (1 + decay * (k - 1)):
     100%, 50%, 33%, 25% ... with the default decay. Every attempt counts, won or lost.
@@ -25,6 +32,10 @@ Play-next requests
 from __future__ import annotations
 
 import random
+from typing import Callable, TypeVar
+
+T = TypeVar("T")
+HOST_WEIGHT = 0.05
 
 
 def importance(tracks_already_added: int, decay: float = 1.0) -> float:
@@ -54,3 +65,12 @@ def roll_play_next(requests_already_made: int, decay: float = 1.0, rng: random.R
     """factor scales the odds down further, e.g. for songs that have already been played."""
     chance = play_next_chance(requests_already_made, decay) * max(0.0, min(factor, 1.0))
     return (rng or random).random() < chance, chance
+
+
+def weighted_shuffle(items: list[T], weight: Callable[[T], float], rng: random.Random | None = None) -> list[T]:
+    """Random order where heavier items tend to come first (Efraimidis-Spirakis sampling).
+    Items of equal weight are in uniformly random order among themselves."""
+    rng = rng or random
+    keyed = [(rng.random() ** (1.0 / max(weight(i), 1e-6)), n, i) for n, i in enumerate(items)]
+    keyed.sort(key=lambda k: (-k[0], k[1]))
+    return [i for _, _, i in keyed]

@@ -21,6 +21,7 @@ from .art import ArtFinder
 from .config import Settings, load_settings
 from .db import DB
 from .engine import Engine
+from .parties import PartySaver, to_csv
 from .spotify import Spotify, SpotifyError
 from .visuals import Visuals
 
@@ -83,6 +84,7 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
     engine = Engine(s, db, spotify)
     art = ArtFinder(db, s.music_dir, s.fetch_online_art, spotify)
     visuals = Visuals(db, s.screen_visuals, s.youtube_api_key, s.fanart_api_key)
+    saver = PartySaver(s, db, spotify)
     # private link for the now-playing screen (tablet/TV), so it needs no login
     screen_key = db.get_kv("screen_key") or secrets.token_urlsafe(12)
     db.set_kv("screen_key", screen_key)
@@ -97,6 +99,18 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
                 log.exception("scanning the music folder failed")
                 return 0
 
+    def party_name() -> str:
+        return db.get_kv("party_name") or DEFAULT_NAME
+
+    async def watch_for_party_end() -> None:
+        """Save the night's playlist once the music has stopped for a while."""
+        while True:
+            await asyncio.sleep(60)
+            try:
+                await saver.check(engine.now_playing() is not None and not engine.paused, party_name())
+            except Exception:
+                log.exception("saving the party playlist failed")
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         log.info("Party Jukebox %s starting; speaker connection: %s%s; music folder: %s", __version__, s.player,
@@ -106,15 +120,18 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
             if s.local_enabled:
                 app.state.scan_task = asyncio.create_task(run_scan())
             engine.start()
+            app.state.party_task = asyncio.create_task(watch_for_party_end())
         elif s.local_enabled:
             await run_scan()
         yield
+        if getattr(app.state, "party_task", None):
+            app.state.party_task.cancel()
         await engine.stop()
 
     app = FastAPI(title="Party Jukebox", lifespan=lifespan)
     app.add_middleware(SessionMiddleware, secret_key=s.secret_key, max_age=60 * 60 * 24 * 30, same_site="lax")
     app.state.db, app.state.engine, app.state.spotify, app.state.settings = db, engine, spotify, s
-    app.state.visuals = visuals
+    app.state.visuals, app.state.saver = visuals, saver
 
     # -- auth helpers ------------------------------------------------------
     def current_user(request: Request) -> dict:
@@ -245,6 +262,7 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
             "guest_url": base_url(request),
             "replay_importance": s.replay_importance,
             "playlists_ok": spotify.connected and spotify.can_read_playlists if user["is_admin"] else False,
+            "playlist_save_ok": spotify.connected and spotify.can_save_playlists if user["is_admin"] else False,
             **appearance(),
         }
 
@@ -393,6 +411,21 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
         db.run("UPDATE tracks SET status='removed', position=NULL, finished_at=? WHERE status='queued'", time.time())
         return {"ok": True}
 
+    @app.post("/api/queue/shuffle")
+    def shuffle_queue(_: dict = Depends(admin_user)):
+        """Re-deal the whole queue by importance. The host's own songs all count the same (and low),
+        so a playlist the host added comes out in a truly random order. Play-next winners stay on top."""
+        with db.transaction():
+            queue = db.queue()
+            front = [t for t in queue if t["play_next"]]
+            rest = [t for t in queue if not t["play_next"]]
+            admins = {u["id"] for u in db.all("SELECT id FROM users WHERE is_admin=1")}
+            dealt = fairness.weighted_shuffle(
+                rest, lambda t: fairness.HOST_WEIGHT if t["added_by"] in admins else t["importance"])
+            for pos, t in enumerate(front + dealt):
+                db.run("UPDATE tracks SET position=? WHERE id=?", pos, t["id"])
+        return {"ok": True, "shuffled": len(rest)}
+
     # -- admin: playback -----------------------------------------------------
 
     @app.post("/api/player/{action}")
@@ -451,6 +484,40 @@ def create_app(settings: Settings | None = None, start_engine: bool = True) -> F
             return {"started": False, "scanning": True}
         app.state.scan_task = asyncio.create_task(run_scan())
         return {"started": True, "scanning": True}
+
+    # -- saved party playlists ------------------------------------------------------
+    def public_party(p: dict) -> dict:
+        return {k: p[k] for k in ("id", "name", "started_at", "ended_at", "tracks", "spotify_url", "note")} | {
+            "file": Path(p["file"]).name if p["file"] else ""}
+
+    @app.get("/api/admin/parties")
+    def list_parties(_: dict = Depends(admin_user)):
+        folder = saver.folder()
+        return {"parties": [public_party(p) for p in saver.parties()], "unsaved": len(saver.unsaved()),
+                "folder": str(folder) if folder else "", "end_minutes": s.party_end_minutes,
+                "spotify_connected": spotify.connected, "spotify_ok": spotify.connected and spotify.can_save_playlists}
+
+    @app.post("/api/admin/parties/save")
+    async def save_party(_: dict = Depends(admin_user)):
+        saved = await saver.save(party_name())
+        if not saved:
+            raise HTTPException(400, "Nothing new has played since the last save")
+        return {"saved": [public_party(p) for p in saved]}
+
+    @app.get("/api/admin/parties/{party_id}.csv")
+    def party_csv(party_id: int, _: dict = Depends(admin_user)):
+        p = saver.party(party_id)
+        if not p:
+            raise HTTPException(404)
+        safe = "".join(c for c in p["name"] if c.isalnum() or c in " -_").strip() or "party"
+        return Response(to_csv(saver.tracks_of(p)), media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="{safe}.csv"'})
+
+    @app.delete("/api/admin/parties/{party_id}")
+    def forget_party(party_id: int, _: dict = Depends(admin_user)):
+        """Removes it from the list only; the file and the Spotify playlist stay."""
+        db.run("DELETE FROM parties WHERE id=?", party_id)
+        return {"ok": True}
 
     # -- album art, QR codes, now-playing screen -----------------------------------
     @app.get("/art/local/{track_id}")
