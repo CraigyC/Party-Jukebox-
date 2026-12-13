@@ -159,8 +159,8 @@ Set **Party end minutes** to `0` to save only when you press the button.
 * **"Too many requests … QUOTA_EXCEEDED" from Spotify.** Spotify limits how many requests an app in Development
   Mode may make, counted across your Spotify developer account. When it's used up, Spotify refuses everything for a
   while (it doesn't say how long), and a new Client ID doesn't help. The jukebox stops asking, keeps the next song at the
-  top of the queue, and tries again every 10 minutes. It starts by itself once Spotify answers. Since 1.9.2 it asks
-  Spotify far less: about every 15 seconds while a song plays, and not at all while paused.
+  top of the queue, and tries again every 10 minutes. It starts by itself once Spotify answers. Since 1.9.3 it asks
+  Spotify about 6 times per song (once a minute, then near the end) and not at all while paused.
 
 * **The host page shows "didn't start on the speaker".**
   For local files, the WiiM couldn't fetch the file. Set **Jukebox address** to `http://<your-HA-ip>:8000` and restart.

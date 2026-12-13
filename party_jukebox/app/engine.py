@@ -18,9 +18,11 @@ BUSY_RETRY_SECONDS = 15  # wait this long before asking a busy source for the sa
 BUSY_TRIES_BEFORE_LOCAL = 2  # after this many busy answers, play a local song in the meantime
 PRELOAD_SECONDS = 15  # queue the next song on the speaker this long before the current one ends
 END_CONFIRM_POLLS = 3  # a song that seems to end mid-way must look ended this many polls in a row
-# Spotify counts every request against a quota, so while a song plays normally we only ask
-# what's playing this often, plus a couple of seconds before it should end
-SPOTIFY_CHECK_SECONDS = 15
+# Spotify counts every request against a quota. Once a song is confirmed playing we work out where
+# it is ourselves, and only ask Spotify: once a minute (in case someone changed things in the Spotify
+# app), about 10 seconds before the end (to correct any drift), and then when it should have ended.
+SPOTIFY_CHECK_SECONDS = 60
+SPOTIFY_END_CHECK_SECONDS = 10
 SETTLE_SECONDS = 6  # how long a track must have played before we note what the speaker says it is
 
 
@@ -141,9 +143,16 @@ class Engine:
         if not self._seen_playing or self._end_votes:
             return True
         if st.state != "playing":  # paused from the Spotify app: check now and then for it to carry on
-            return now - self._status_at >= 2 * SPOTIFY_CHECK_SECONDS
-        left_ms = (st.duration_ms or cur["duration_ms"]) - self.position_now()
-        return now - self._status_at >= SPOTIFY_CHECK_SECONDS or left_ms <= 3000
+            return now - self._status_at >= 30
+        return now >= self._next_spotify_check(cur)
+
+    def _next_spotify_check(self, cur: dict) -> float:
+        st = self.last_status
+        left = ((st.duration_ms or cur["duration_ms"]) - st.position_ms) / 1000  # at the last reading
+        ends_at = self._status_at + left
+        if left > SPOTIFY_END_CHECK_SECONDS + 2:
+            return min(self._status_at + SPOTIFY_CHECK_SECONDS, ends_at - SPOTIFY_END_CHECK_SECONDS)
+        return ends_at  # the last stretch: next look is when it should be over (then every poll until it is)
 
     def position_now(self) -> int:
         """Where the song should be by now: the last reading, plus the time since, while playing."""
@@ -191,6 +200,7 @@ class Engine:
         return True
 
     async def _is_finished(self, cur: dict) -> bool:
+        expected_pos = self.position_now()  # where we reckon the song is, before this reading
         try:
             st = await self.player_for(cur).status()
         except SpotifyRateLimited as e:
@@ -246,7 +256,8 @@ class Engine:
                 return True
             return False
         dur = st.duration_ms or cur["duration_ms"]
-        near_end = bool(dur) and self._last_pos >= dur - 8000  # where it was when last seen playing
+        # nearly over by our reckoning (we may not have looked for a while), or when last seen playing
+        near_end = bool(dur) and max(self._last_pos, expected_pos) >= dur - 8000
         if expected_ident and st.ident and st.ident != expected_ident:
             reason = "Spotify switched to another song"
         elif st.state == "stopped":

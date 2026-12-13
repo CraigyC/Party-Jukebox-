@@ -1482,10 +1482,12 @@ def test_spotify_connect_is_asked_rarely_mid_song_never_while_paused_and_waits_o
             await engine.tick()
             clock[0] += 2
 
-    aio.run(run(60))
+    aio.run(run(20))
+    started = api.polls  # a few to see it start
+    aio.run(run(100))
     assert db.current()["title"] == "Song 1"
-    assert api.polls <= 10  # was 30 at one request every 2 seconds
-    assert engine.now_playing()["position_ms"] == pytest.approx(60000, abs=2500)  # the timer still moves
+    assert api.polls - started <= 2  # then about once a minute (was 50 at one request every 2 seconds)
+    assert engine.now_playing()["position_ms"] == pytest.approx(120000, abs=2500)  # the timer still moves
 
     engine.paused, before = True, api.polls
     aio.run(run(120))
@@ -1494,7 +1496,49 @@ def test_spotify_connect_is_asked_rarely_mid_song_never_while_paused_and_waits_o
 
     api.limited = True
     aio.run(run(150))  # the rest of Song 1, then Song 2 can't start yet
+    assert api.polls - before <= 5  # 10 s before the end, then as it ends
     assert db.current() is None
     q = db.queue()
     assert [t["title"] for t in q] == ["Song 2"]  # waiting on top, not thrown away as an error
     assert "quota" in engine.last_error
+
+
+def test_spotify_connect_whole_song_costs_few_requests_and_no_gap(setup, monkeypatch):
+    import asyncio as aio
+
+    from app import engine as engmod
+    from app.players import SpotifyPlayer
+
+    app, *_ = setup
+    engine, db = app.state.engine, app.state.db
+    for n in (1, 2):
+        db.place(db.run("INSERT INTO tracks(source,source_id,title,duration_ms,added_at) "
+                        f"VALUES('spotify','sp{n}','Song {n}',200000,0)"), n)
+    clock = [1000.0]
+    monkeypatch.setattr(engmod.time, "time", lambda: clock[0])
+
+    class Api:
+        blocked, polls = False, 0
+
+        async def play(self, track_id):
+            self.started = (track_id, clock[0])
+
+        async def status(self):
+            self.polls += 1
+            tid, t0 = self.started
+            pos = int((clock[0] - t0 - 1.3) * 1000)  # the speaker starts a little late
+            done = pos >= 200000
+            return {"is_playing": not done and pos > 0, "progress_ms": 0 if done else max(pos, 0), "device": {},
+                    "item": {"id": tid, "name": "x", "duration_ms": 200000}}
+
+    api = Api()
+    engine.spotify, engine._spotify_api = SpotifyPlayer(api), api
+
+    async def run():
+        while db.current() is None or db.current()["title"] == "Song 1":
+            await engine.tick()
+            clock[0] += 2
+
+    aio.run(run())
+    assert api.polls <= 8  # a whole 3:20 song (it was about 100 at one request every 2 seconds)
+    assert clock[0] - 1000 <= 201.3 + 4  # and the next song starts within a couple of seconds of the end
