@@ -35,6 +35,17 @@ class SpotifyError(RuntimeError):
         self.status = status
 
 
+QUOTA_WAIT = 10 * 60  # Spotify doesn't say when a used-up quota comes back: ask again this often
+
+
+class SpotifyRateLimited(SpotifyError):
+    """Spotify asked us to stop for a while (429). `until` is when we may ask again."""
+
+    def __init__(self, message: str, until: float):
+        super().__init__(message, 429)
+        self.until = until
+
+
 class Spotify:
     def __init__(self, settings: Settings, db: DB):
         self.s = settings
@@ -45,6 +56,9 @@ class Spotify:
         self._device_id: str | None = None
         self._last_target: str | None = None  # the device the last song was sent to
         self._target_active = False  # it's the device Spotify is already playing on
+        self._modes_set: tuple[str, float] = ("", 0.0)  # speaker repeat/shuffle were last turned off on
+        self.blocked_until = 0.0  # Spotify said "too many requests": no calls before this
+        self._blocked_message = ""
 
     # -- auth --------------------------------------------------------------
     @property
@@ -114,15 +128,49 @@ class Spotify:
         await self._token_request({"grant_type": "refresh_token", "refresh_token": refresh})
         return self._access_token  # type: ignore[return-value]
 
+    @property
+    def blocked(self) -> bool:
+        return time.time() < self.blocked_until
+
+    def _rate_limited(self, r: httpx.Response) -> SpotifyRateLimited:
+        try:
+            reason = ((r.json() or {}).get("error") or {}).get("reason", "")
+        except ValueError:
+            reason = ""
+        try:
+            wait = float(r.headers.get("Retry-After", "") or 0)
+        except ValueError:
+            wait = 0
+        if reason == "QUOTA_EXCEEDED":
+            wait = max(wait, QUOTA_WAIT)
+            message = ("Spotify has stopped answering this app for now: its request quota is used up "
+                       "(Development Mode apps get a limited number). It recovers by itself; the jukebox "
+                       f"will try again every {QUOTA_WAIT // 60} minutes.")
+        else:
+            wait = max(wait, 5)
+            message = f"Spotify asked the jukebox to slow down; waiting {round(wait)} seconds."
+        self.blocked_until = time.time() + min(wait, 3600)
+        if message != self._blocked_message:
+            log.warning("%s (429 %s)", message, reason or "rate limit")
+        self._blocked_message = message
+        return SpotifyRateLimited(message, self.blocked_until)
+
     async def _call(self, method: str, path: str, **kw) -> httpx.Response:
+        if self.blocked:
+            raise SpotifyRateLimited(self._blocked_message, self.blocked_until)
         headers = {"Authorization": f"Bearer {await self._token()}"}
         r = await self.http.request(method, f"{API}{path}", headers=headers, **kw)
         if r.status_code == 401:  # token revoked/expired early: retry once
             self._access_token = None
             headers = {"Authorization": f"Bearer {await self._token()}"}
             r = await self.http.request(method, f"{API}{path}", headers=headers, **kw)
+        if r.status_code == 429:
+            raise self._rate_limited(r)
         if r.status_code >= 400:
             raise SpotifyError(f"{method} {path} -> {r.status_code} {r.text[:200]}", r.status_code)
+        if self._blocked_message:
+            log.info("Spotify is answering again")
+            self._blocked_message = ""
         return r
 
     # -- catalogue -----------------------------------------------------------
@@ -369,6 +417,10 @@ class Spotify:
                     "from the Spotify app, then try again (or pick it again under 'Show Spotify devices').", 404) from e
             raise
         # don't let Spotify wander off into autoplay/shuffle after our single track
+        # (once per speaker every half hour is plenty: every request counts towards Spotify's quota)
+        if self._modes_set[0] == device and time.time() - self._modes_set[1] < 1800:
+            return
+        self._modes_set = (device, time.time())
         where = {} if self._target_active else {"device_id": device}
         for path, value in (("/me/player/repeat", "off"), ("/me/player/shuffle", "false")):
             try:

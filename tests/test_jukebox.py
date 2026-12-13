@@ -1417,3 +1417,84 @@ def test_a_blip_mid_song_does_not_end_it_but_a_real_end_does(setup, monkeypatch,
     aio.run(run(2))
     assert db.current() is None  # paused back at 0 right at the end: finished straight away
     assert "'Song 2' ended: it went back to the start, paused, at 3:16 of 3:20" in caplog.text
+
+
+def test_spotify_quota_exceeded_backs_off_without_more_requests(tmp_path):
+    import httpx
+
+    from app.db import DB
+    from app.spotify import QUOTA_WAIT, Spotify, SpotifyRateLimited
+
+    calls = []
+
+    def handler(req):
+        calls.append(req.url.path)
+        return httpx.Response(429, json={"error": {"status": 429, "message": "Too many requests",
+                                                   "reason": "QUOTA_EXCEEDED"}})
+
+    sp = Spotify(Settings(admin_password="pw", spotify_client_id="a" * 32, spotify_client_secret="b" * 32),
+                 DB(str(tmp_path / "j.db")))
+    sp.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    sp._access_token, sp._expires_at = "tok", float("inf")
+    for _ in range(5):
+        with pytest.raises(SpotifyRateLimited) as e:
+            asyncio.run(sp.status())
+    assert len(calls) == 1 and sp.blocked  # asked once, then waits
+    assert "quota" in str(e.value) and e.value.until - __import__("time").time() > QUOTA_WAIT - 5
+
+
+def test_spotify_connect_is_asked_rarely_mid_song_never_while_paused_and_waits_out_limits(setup, monkeypatch):
+    import asyncio as aio
+
+    from app import engine as engmod
+    from app.players import SpotifyPlayer
+    from app.spotify import SpotifyRateLimited
+
+    app, admin, alice, bob = setup
+    engine, db = app.state.engine, app.state.db
+    for n in (1, 2):
+        db.place(db.run("INSERT INTO tracks(source,source_id,title,duration_ms,added_at) "
+                        f"VALUES('spotify','sp{n}','Song {n}',200000,0)"), n)
+    clock = [1000.0]
+    monkeypatch.setattr(engmod.time, "time", lambda: clock[0])
+
+    class FakeApi:
+        blocked, polls, limited = False, 0, False
+
+        async def play(self, track_id):
+            if self.limited:
+                raise SpotifyRateLimited("quota used up", clock[0] + 600)
+            self.started = (track_id, clock[0])
+
+        async def status(self):
+            self.polls += 1
+            tid, t0 = self.started
+            pos = int((clock[0] - t0) * 1000)
+            done = pos >= 200000  # a finished single track: paused back at the start
+            return {"is_playing": not done, "progress_ms": 0 if done else pos, "device": {},
+                    "item": {"id": tid, "name": "x", "duration_ms": 200000}}
+
+    api = FakeApi()
+    engine.spotify, engine._spotify_api = SpotifyPlayer(api), api
+
+    async def run(seconds):
+        for _ in range(int(seconds / 2)):
+            await engine.tick()
+            clock[0] += 2
+
+    aio.run(run(60))
+    assert db.current()["title"] == "Song 1"
+    assert api.polls <= 10  # was 30 at one request every 2 seconds
+    assert engine.now_playing()["position_ms"] == pytest.approx(60000, abs=2500)  # the timer still moves
+
+    engine.paused, before = True, api.polls
+    aio.run(run(120))
+    assert api.polls == before  # paused by the host: Spotify isn't asked at all
+    engine.paused = False
+
+    api.limited = True
+    aio.run(run(150))  # the rest of Song 1, then Song 2 can't start yet
+    assert db.current() is None
+    q = db.queue()
+    assert [t["title"] for t in q] == ["Song 2"]  # waiting on top, not thrown away as an error
+    assert "quota" in engine.last_error

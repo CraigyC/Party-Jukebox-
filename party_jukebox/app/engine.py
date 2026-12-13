@@ -10,7 +10,7 @@ from .config import Settings
 from .db import DB
 from .players import (DummyPlayer, MusicAssistantPlayer, Player, PlayerBusy, SpotifyPlayer, Status,
                       make_local_player)
-from .spotify import Spotify
+from .spotify import Spotify, SpotifyRateLimited
 
 log = logging.getLogger("jukebox.engine")
 
@@ -18,6 +18,9 @@ BUSY_RETRY_SECONDS = 15  # wait this long before asking a busy source for the sa
 BUSY_TRIES_BEFORE_LOCAL = 2  # after this many busy answers, play a local song in the meantime
 PRELOAD_SECONDS = 15  # queue the next song on the speaker this long before the current one ends
 END_CONFIRM_POLLS = 3  # a song that seems to end mid-way must look ended this many polls in a row
+# Spotify counts every request against a quota, so while a song plays normally we only ask
+# what's playing this often, plus a couple of seconds before it should end
+SPOTIFY_CHECK_SECONDS = 15
 SETTLE_SECONDS = 6  # how long a track must have played before we note what the speaker says it is
 
 
@@ -61,6 +64,8 @@ class Engine:
         self._busy_count = 0
         self._failed = False                    # the current track never started
         self._end_votes = 0                     # polls in a row the current song has looked finished
+        self._status_at = 0.0                   # when last_status was read from the speaker
+        self._spotify_api = spotify
 
     # -- helpers -----------------------------------------------------------
     def player_for(self, track: dict) -> Player:
@@ -109,6 +114,8 @@ class Engine:
                 if not self.paused and time.time() >= self._busy_until:
                     await self._start_next()
                 return
+            if not self._time_to_check(cur):
+                return
             if await self._is_finished(cur):
                 failed, self._failed = self._failed, False
                 self.db.finish(cur["id"], "error" if failed else "played")
@@ -118,6 +125,34 @@ class Engine:
                 await self._start_next()
             else:
                 await self._maybe_preload(cur)
+
+    def _time_to_check(self, cur: dict) -> bool:
+        """Whether to ask the speaker how the song is going on this tick. Spotify Connect is only
+        asked every SPOTIFY_CHECK_SECONDS mid-song, and not at all while paused or rate limited."""
+        if not isinstance(self.player_for(cur), SpotifyPlayer):
+            return True
+        if self.paused:
+            return False
+        st, now = self.last_status, time.time()
+        if self._spotify_api.blocked:
+            if not self._seen_playing:  # waiting on Spotify isn't the song failing to start
+                self.db.run("UPDATE tracks SET started_at=? WHERE id=?", now, cur["id"])
+            return False
+        if not self._seen_playing or self._end_votes:
+            return True
+        if st.state != "playing":  # paused from the Spotify app: check now and then for it to carry on
+            return now - self._status_at >= 2 * SPOTIFY_CHECK_SECONDS
+        left_ms = (st.duration_ms or cur["duration_ms"]) - self.position_now()
+        return now - self._status_at >= SPOTIFY_CHECK_SECONDS or left_ms <= 3000
+
+    def position_now(self) -> int:
+        """Where the song should be by now: the last reading, plus the time since, while playing."""
+        st = self.last_status
+        if not self._seen_playing:
+            return 0
+        if st.state != "playing" or self.paused:
+            return st.position_ms
+        return st.position_ms + int((time.time() - self._status_at) * 1000)
 
     async def _maybe_preload(self, cur: dict) -> None:
         """Near the end of a song, queue the next one on the speaker so there's no gap."""
@@ -158,11 +193,14 @@ class Engine:
     async def _is_finished(self, cur: dict) -> bool:
         try:
             st = await self.player_for(cur).status()
+        except SpotifyRateLimited as e:
+            self.last_error = str(e)  # already logged once by the Spotify client
+            return False
         except Exception as e:
             log.warning("status failed: %s", e)
             self.last_error = str(e)
             return False
-        self.last_status = st
+        self.last_status, self._status_at = st, time.time()
         elapsed = time.time() - (cur["started_at"] or time.time())
         expected_ident = cur["source_id"] if cur["source"] == "spotify" else None
 
@@ -256,6 +294,12 @@ class Engine:
                 if self._requeue_busy(nxt, str(e)):
                     continue  # a song from another source moved up: start it now
                 return
+            except SpotifyRateLimited as e:
+                # not the song's fault: keep it on top and wait until Spotify will talk to us again
+                self.db.run("UPDATE tracks SET status='queued', started_at=NULL WHERE id=?", nxt["id"])
+                self.db.place(nxt["id"], 0)
+                self._busy_until, self.last_error = e.until, str(e)
+                return
             except Exception as e:
                 log.warning("could not play %s: %s", nxt["title"], e)
                 self.last_error = f"Couldn't play '{nxt['title']}': {e}"
@@ -317,5 +361,6 @@ class Engine:
         if not cur:
             return None
         st = self.last_status
-        pos = st.position_ms if self._seen_playing else 0
-        return {**cur, "position_ms": pos, "duration_ms": st.duration_ms or cur["duration_ms"]}
+        dur = st.duration_ms or cur["duration_ms"]
+        pos = min(self.position_now(), dur) if dur else self.position_now()
+        return {**cur, "position_ms": pos, "duration_ms": dur}
